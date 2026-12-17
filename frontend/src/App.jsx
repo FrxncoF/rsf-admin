@@ -74,8 +74,8 @@ export default function App() {
                   <Route path="reportes/direccion-tecnica/:id" element={<DtReportPage />} />
                   <Route path="reportes/direccion-tecnica/:id/editar" element={<DtReportFormPage />} />
                 </Route>
-                {/* Panel de Control: resúmenes, solo administración */}
-                <Route element={<RequireRole roles={[ROLES.ADMIN]} />}>
+                {/* Panel de Control: resúmenes, solo ADMIN y SOPORTE (Dirección Técnica no) */}
+                <Route element={<RequireRole roles={[ROLES.ADMIN]} strict />}>
                   <Route path="panel" element={<ControlPanelPage />} />
                   <Route path="reportes/direccion-tecnica/resumen" element={<Navigate to="/panel" replace />} />
                 </Route>

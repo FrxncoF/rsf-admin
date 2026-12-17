@@ -13,8 +13,18 @@ export const ROLES = Object.freeze({
   SOPORTE: 'SOPORTE',
 });
 
-/** SOPORTE puede todo lo que puede un ADMIN. */
-export const hasAdminAccess = (user) => user?.role === ROLES.ADMIN || user?.role === ROLES.SOPORTE;
+/** Jerarquía de roles (mayor número = más arriba). */
+const RANK = { CUIDADORA: 1, ENCARGADA: 2, DIRECCION_TECNICA: 3, ADMIN: 4, SOPORTE: 5 };
+export const roleRank = (role) => RANK[role] ?? 0;
+
+/**
+ * Ve y gestiona como administración: ADMIN, SOPORTE y DIRECCION_TECNICA
+ * (residentes, apoderados, mensualidades, RUT, usuarios de nivel más bajo…).
+ */
+export const hasAdminAccess = (user) => roleRank(user?.role) >= RANK.DIRECCION_TECNICA;
+
+/** Solo la administración "de verdad" (ADMIN y SOPORTE): Panel de Control y correcciones finales. */
+export const hasTopAdminAccess = (user) => roleRank(user?.role) >= RANK.ADMIN;
 
 /**
  * Verifica el JWT de la cookie httpOnly (JavaScript no puede leerla) y carga el
@@ -69,13 +79,15 @@ function touchPresence(userId) {
 
 /**
  * Uso: router.post('/', verifyToken, verifyRole(['ADMIN']), handler).
- * Donde se permite ADMIN también se permite SOPORTE.
+ * Donde se permite ADMIN también se permite SOPORTE y DIRECCION_TECNICA (salvo `strict`:
+ * solo ADMIN y SOPORTE, ej. Panel de Control).
  * Donde se permite CUIDADORA también se permite ENCARGADA (cuidadora + Reportes Diarios).
- * Donde se permite ENCARGADA (o CUIDADORA) también DIRECCION_TECNICA (encargada + Informe de DT).
+ * Donde se permite ENCARGADA (o CUIDADORA) también DIRECCION_TECNICA.
  */
-export function verifyRole(allowedRoles) {
+export function verifyRole(allowedRoles, { strict = false } = {}) {
   const allowed = [...allowedRoles];
   if (allowed.includes(ROLES.ADMIN)) allowed.push(ROLES.SOPORTE);
+  if (allowed.includes(ROLES.ADMIN) && !strict) allowed.push(ROLES.DIRECCION_TECNICA);
   if (allowed.includes(ROLES.CUIDADORA)) allowed.push(ROLES.ENCARGADA);
   if (allowed.includes(ROLES.ENCARGADA)) allowed.push(ROLES.DIRECCION_TECNICA);
   return (req, _res, next) => {
