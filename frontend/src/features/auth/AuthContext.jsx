@@ -1,17 +1,25 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, UNAUTHORIZED_EVENT } from '@/lib/api';
 
-export const ROLES = Object.freeze({ ADMIN: 'ADMIN', ENCARGADA: 'ENCARGADA', CUIDADORA: 'CUIDADORA', SOPORTE: 'SOPORTE' });
+export const ROLES = Object.freeze({
+  ADMIN: 'ADMIN',
+  DIRECCION_TECNICA: 'DIRECCION_TECNICA',
+  ENCARGADA: 'ENCARGADA',
+  CUIDADORA: 'CUIDADORA',
+  SOPORTE: 'SOPORTE',
+});
 
 /**
  * SOPORTE puede todo lo que puede un ADMIN.
  * ENCARGADA puede todo lo que puede una CUIDADORA (y además Reportes Diarios).
+ * DIRECCION_TECNICA puede todo lo que puede una ENCARGADA (y además el Informe de Dirección Técnica).
  */
 export const hasRole = (user, roles) =>
   Boolean(user) &&
   (roles.includes(user.role) ||
     (user.role === ROLES.SOPORTE && roles.includes(ROLES.ADMIN)) ||
-    (user.role === ROLES.ENCARGADA && roles.includes(ROLES.CUIDADORA)));
+    (user.role === ROLES.ENCARGADA && roles.includes(ROLES.CUIDADORA)) ||
+    (user.role === ROLES.DIRECCION_TECNICA && (roles.includes(ROLES.ENCARGADA) || roles.includes(ROLES.CUIDADORA))));
 
 const AuthContext = createContext(null);
 const PING_MS = 60_000;

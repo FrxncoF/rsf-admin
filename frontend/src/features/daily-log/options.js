@@ -142,7 +142,7 @@ export const VITALS = [
   { key: 'pa_d', label: 'PA diast.', unit: 'mmHg', min: 30, max: 160, low: 50, high: 90 },
   { key: 'fc', label: 'FC', unit: 'lpm', min: 20, max: 250, low: 50, high: 100 },
   { key: 'temp', label: 'Temp.', unit: '°C', min: 30, max: 43, low: 35.5, high: 37.5, decimal: true },
-  { key: 'spo2', label: 'SpO₂', unit: '%', min: 50, max: 100, low: 92 },
+  { key: 'spo2', label: 'Saturación O₂', unit: '%', min: 50, max: 100, low: 92 },
 ];
 
 export const labelOf = (options, value) => options.find((o) => o.value === value)?.label ?? value;

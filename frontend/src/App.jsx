@@ -15,6 +15,9 @@ const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'));
 const GuardiansPage = lazy(() => import('@/features/guardians/GuardiansPage'));
 const DailyLogFormPage = lazy(() => import('@/features/daily-log/DailyLogFormPage'));
 const DailyReportsPage = lazy(() => import('@/features/daily-reports/DailyReportsPage'));
+const DtReportFormPage = lazy(() => import('@/features/dt-reports/DtReportFormPage'));
+const DtReportPage = lazy(() => import('@/features/dt-reports/DtReportPage'));
+const ControlPanelPage = lazy(() => import('@/features/control-panel/ControlPanelPage'));
 const SupportPage = lazy(() => import('@/features/support/SupportPage'));
 const MedicationRoundsPage = lazy(() => import('@/features/medications/MedicationRoundsPage'));
 const PillboxPage = lazy(() => import('@/features/medications/PillboxPage'));
@@ -64,6 +67,18 @@ export default function App() {
                 <Route path="configuracion" element={<SettingsPage />} />
                 {/* Todos los roles; a las cuidadoras la API solo les entrega el reporte del turno noche */}
                 <Route path="reportes" element={<DailyReportsPage />} />
+
+                {/* Informe de Dirección Técnica: Dirección Técnica y administración */}
+                <Route element={<RequireRole roles={[ROLES.ADMIN, ROLES.DIRECCION_TECNICA]} />}>
+                  <Route path="reportes/direccion-tecnica/nuevo" element={<DtReportFormPage />} />
+                  <Route path="reportes/direccion-tecnica/:id" element={<DtReportPage />} />
+                  <Route path="reportes/direccion-tecnica/:id/editar" element={<DtReportFormPage />} />
+                </Route>
+                {/* Panel de Control: resúmenes, solo administración */}
+                <Route element={<RequireRole roles={[ROLES.ADMIN]} />}>
+                  <Route path="panel" element={<ControlPanelPage />} />
+                  <Route path="reportes/direccion-tecnica/resumen" element={<Navigate to="/panel" replace />} />
+                </Route>
 
                 <Route element={<RequireRole roles={[ROLES.ADMIN]} />}>
                   <Route path="usuarios" element={<UsersPage />} />

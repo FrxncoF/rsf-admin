@@ -28,7 +28,7 @@ export function describeVitals(v = {}) {
   if (v.pa_s != null || v.pa_d != null) parts.push(`PA ${v.pa_s ?? '—'}/${v.pa_d ?? '—'}`);
   if (v.fc != null) parts.push(`FC ${v.fc}`);
   if (v.temp != null) parts.push(`T° ${String(v.temp).replace('.', ',')}`);
-  if (v.spo2 != null) parts.push(`SpO₂ ${v.spo2}%`);
+  if (v.spo2 != null) parts.push(`Sat. ${v.spo2}%`);
   return parts.join(' · ');
 }
 
