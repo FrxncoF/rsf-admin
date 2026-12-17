@@ -7,7 +7,7 @@ import { ConfirmDialog, Dialog } from '@/components/ui/Dialog';
 import { Field, Input, Select } from '@/components/ui/Form';
 import { Alert, EmptyState, Spinner } from '@/components/ui/Feedback';
 import { ROLE_LABELS } from '@/components/layout/navigation';
-import { useAuth } from '@/features/auth/AuthContext';
+import { canManageRole, useAuth } from '@/features/auth/AuthContext';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/utils';
 
@@ -17,6 +17,8 @@ import { formatDateTime } from '@/lib/utils';
  */
 export default function UsersPage() {
   const { user: me, isSupport } = useAuth();
+  // Dirección Técnica solo gestiona cuentas de nivel más bajo (Cuidadora, Encargada)
+  const canManage = (u) => u.id === me.id || canManageRole(me, u.role);
   const [action, setAction] = useState(null); // { type: 'reset' | 'revoke', user, temporary? }
   const [actionLoading, setActionLoading] = useState(false);
   const [users, setUsers] = useState([]);
@@ -134,7 +136,14 @@ export default function UsersPage() {
                     </Button>
                   </>
                 )}
-                <Button variant="ghost" size="icon" aria-label="Editar" onClick={() => setDialog({ open: true, user: u })}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Editar"
+                  disabled={!canManage(u)}
+                  title={canManage(u) ? 'Editar' : 'No puedes modificar cuentas de tu mismo nivel o superiores'}
+                  onClick={() => setDialog({ open: true, user: u })}
+                >
                   <Pencil className="size-4" />
                 </Button>
               </li>
@@ -176,6 +185,7 @@ export default function UsersPage() {
         open={dialog.open}
         user={dialog.user}
         canAssignSupport={isSupport}
+        me={me}
         isSelf={dialog.user?.id === me.id}
         onClose={() => setDialog((d) => ({ ...d, open: false }))}
         onSaved={() => {
@@ -189,7 +199,7 @@ export default function UsersPage() {
 
 const EMPTY = { full_name: '', email: '', role: 'CUIDADORA', password: '', is_active: true };
 
-function UserFormDialog({ open, user, isSelf, canAssignSupport, onClose, onSaved }) {
+function UserFormDialog({ open, user, isSelf, canAssignSupport, me, onClose, onSaved }) {
   const isEdit = Boolean(user);
   const formId = useId();
   const [values, setValues] = useState(EMPTY);
@@ -253,11 +263,20 @@ function UserFormDialog({ open, user, isSelf, canAssignSupport, onClose, onSaved
         </Field>
         <Field label="Rol" htmlFor="u_role" error={errors.role}>
           <Select id="u_role" value={values.role} onChange={set('role')} disabled={isSelf}>
-            <option value="CUIDADORA">Cuidadora</option>
-            <option value="ENCARGADA">Encargada</option>
-            <option value="DIRECCION_TECNICA">Dirección Técnica</option>
-            <option value="ADMIN">Administradora</option>
-            {canAssignSupport && <option value="SOPORTE">Soporte</option>}
+            {[
+              ['CUIDADORA', 'Cuidadora'],
+              ['ENCARGADA', 'Encargada'],
+              ['DIRECCION_TECNICA', 'Dirección Técnica'],
+              ['ADMIN', 'Administradora'],
+              ...(canAssignSupport ? [['SOPORTE', 'Soporte']] : []),
+            ]
+              // Solo los roles que puede asignar (o el actual, si se edita a sí misma)
+              .filter(([value]) => canManageRole(me, value) || (isSelf && value === values.role))
+              .map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
           </Select>
         </Field>
         <Field

@@ -15,9 +15,9 @@ export function RequireAuth() {
 }
 
 /** Exige uno de los roles indicados (usar dentro de RequireAuth). */
-export function RequireRole({ roles }) {
+export function RequireRole({ roles, strict = false }) {
   const { user } = useAuth();
-  if (!hasRole(user, roles)) return <Navigate to="/403" replace />;
+  if (!hasRole(user, roles, { strict })) return <Navigate to="/403" replace />;
   return <Outlet />;
 }
 

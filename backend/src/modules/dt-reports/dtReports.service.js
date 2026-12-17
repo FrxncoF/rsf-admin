@@ -1,6 +1,6 @@
 import { query, withTransaction } from '../../db/pool.js';
 import { AppError } from '../../utils/AppError.js';
-import { hasAdminAccess } from '../../middlewares/auth.js';
+import { hasTopAdminAccess } from '../../middlewares/auth.js';
 import { AREAS, AREA_LABELS } from './dtReports.constants.js';
 
 // Minutos en el hogar (salida - llegada)
@@ -35,8 +35,8 @@ async function chileToday() {
   return rows[0].d;
 }
 
-/** Borrador: lo corrige quien lo creó (o ADMIN/SOPORTE). Firmado: solo ADMIN/SOPORTE. */
-const canEdit = (report, user) => hasAdminAccess(user) || (report.status === 'DRAFT' && report.created_by === user.id);
+/** Borrador: lo corrige quien lo creó (o ADMIN/SOPORTE). Firmado: solo ADMIN/SOPORTE (no Dirección Técnica). */
+const canEdit = (report, user) => hasTopAdminAccess(user) || (report.status === 'DRAFT' && report.created_by === user.id);
 const decorate = (user) => (report) => ({ ...report, editable: canEdit(report, user) });
 
 async function findReport(id, db = { query }) {

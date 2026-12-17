@@ -9,15 +9,24 @@ export const ROLES = Object.freeze({
   SOPORTE: 'SOPORTE',
 });
 
+/** Jerarquía de roles (mayor número = más arriba). Igual que en backend/src/middlewares/auth.js */
+const RANK = { CUIDADORA: 1, ENCARGADA: 2, DIRECCION_TECNICA: 3, ADMIN: 4, SOPORTE: 5 };
+export const roleRank = (role) => RANK[role] ?? 0;
+
+/** ¿Puede `me` crear o modificar cuentas con ese rol? Dirección Técnica: solo roles más bajos. */
+export const canManageRole = (me, role) => roleRank(me?.role) >= RANK.ADMIN || roleRank(role) < roleRank(me?.role);
+
 /**
  * SOPORTE puede todo lo que puede un ADMIN.
+ * DIRECCION_TECNICA también (ve todo como administración), salvo lo marcado `strict`
+ * (ej. Panel de Control), que es solo de ADMIN y SOPORTE.
  * ENCARGADA puede todo lo que puede una CUIDADORA (y además Reportes Diarios).
- * DIRECCION_TECNICA puede todo lo que puede una ENCARGADA (y además el Informe de Dirección Técnica).
  */
-export const hasRole = (user, roles) =>
+export const hasRole = (user, roles, { strict = false } = {}) =>
   Boolean(user) &&
   (roles.includes(user.role) ||
     (user.role === ROLES.SOPORTE && roles.includes(ROLES.ADMIN)) ||
+    (user.role === ROLES.DIRECCION_TECNICA && !strict && roles.includes(ROLES.ADMIN)) ||
     (user.role === ROLES.ENCARGADA && roles.includes(ROLES.CUIDADORA)) ||
     (user.role === ROLES.DIRECCION_TECNICA && (roles.includes(ROLES.ENCARGADA) || roles.includes(ROLES.CUIDADORA))));
 
@@ -80,7 +89,8 @@ export function AuthProvider({ children }) {
       login,
       logout,
       updateProfile,
-      isAdmin: hasRole(user, [ROLES.ADMIN]),
+      isAdmin: hasRole(user, [ROLES.ADMIN]), // incluye Dirección Técnica
+      isTopAdmin: hasRole(user, [ROLES.ADMIN], { strict: true }), // solo ADMIN y SOPORTE
       isSupport: user?.role === ROLES.SOPORTE,
     }),
     [user, status, login, logout, updateProfile],

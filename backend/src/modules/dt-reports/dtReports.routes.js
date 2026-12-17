@@ -10,8 +10,8 @@ export const dtReportsRouter = Router();
 // Ojo: no se usa verifyRole con ENCARGADA/CUIDADORA porque eso abriría el acceso a esos roles.
 dtReportsRouter.use(verifyToken, verifyRole([ROLES.ADMIN, ROLES.DIRECCION_TECNICA]));
 
-// Resumen del mes: solo administración (ADMIN y SOPORTE)
-dtReportsRouter.get('/summary', verifyRole([ROLES.ADMIN]), async (req, res) => {
+// Resumen del mes (Panel de Control): solo ADMIN y SOPORTE, no Dirección Técnica
+dtReportsRouter.get('/summary', verifyRole([ROLES.ADMIN], { strict: true }), async (req, res) => {
   res.json({ data: await dt.monthSummary(parse(summaryQuerySchema, req.query)) });
 });
 

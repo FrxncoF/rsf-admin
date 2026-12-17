@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { query } from '../../db/pool.js';
 import { AppError } from '../../utils/AppError.js';
+import { hasTopAdminAccess, roleRank } from '../../middlewares/auth.js';
 
 const BCRYPT_ROUNDS = 12;
 const PUBLIC_COLUMNS =
@@ -48,15 +49,24 @@ export async function listUsers(actingUser) {
   return rows.map(toPublicUser);
 }
 
-/** Lanza 404 si el usuario no existe o si un ADMIN intenta administrar una cuenta SOPORTE. */
+/**
+ * Bajo la administración (Dirección Técnica) solo se gestionan cuentas de nivel MÁS BAJO
+ * (Cuidadora, Encargada): ni de su mismo nivel ni más arriba. ADMIN y SOPORTE, como siempre.
+ */
+const LOWER_ONLY = 'Solo puedes crear o modificar cuentas de Cuidadora o Encargada.';
+const canManageRole = (actingUser, role) => !actingUser || hasTopAdminAccess(actingUser) || roleRank(role) < roleRank(actingUser.role);
+
+/** Lanza 404 si no existe o si un ADMIN intenta administrar una cuenta SOPORTE; 403 si está a su nivel o más arriba. */
 export async function assertManageable(id, actingUser) {
   const target = await findUserById(id);
   if (!target || (target.role === SUPPORT && !isSupport(actingUser))) throw AppError.notFound('Usuario no encontrado');
+  if (!canManageRole(actingUser, target.role)) throw AppError.forbidden(LOWER_ONLY);
   return target;
 }
 
 export async function createUser({ email, full_name, role, password }, actingUser = null) {
   if (role === SUPPORT && actingUser && !isSupport(actingUser)) throw AppError.forbidden('Solo soporte puede crear cuentas de soporte');
+  if (!canManageRole(actingUser, role)) throw AppError.forbidden(LOWER_ONLY);
   const passwordHash = await hashPassword(password);
   const { rows } = await query(
     `INSERT INTO users (email, full_name, role, password_hash)
@@ -70,6 +80,7 @@ export async function createUser({ email, full_name, role, password }, actingUse
 export async function updateUser(id, changes, actingUser) {
   if (id !== actingUser.id) await assertManageable(id, actingUser);
   if (changes.role === SUPPORT && !isSupport(actingUser)) throw AppError.forbidden('Solo soporte puede asignar el rol soporte');
+  if (changes.role && id !== actingUser.id && !canManageRole(actingUser, changes.role)) throw AppError.forbidden(LOWER_ONLY);
   if (id === actingUser.id) {
     if (changes.is_active === false) throw AppError.badRequest('No puedes desactivar tu propia cuenta');
     if (changes.role && changes.role !== actingUser.role) throw AppError.badRequest('No puedes cambiar tu propio rol');
