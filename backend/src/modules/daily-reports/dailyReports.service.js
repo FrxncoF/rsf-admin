@@ -1,5 +1,6 @@
 import { query } from '../../db/pool.js';
 import { AppError } from '../../utils/AppError.js';
+import { escapeLike } from '../../utils/sql.js';
 import { hasAdminAccess, ROLES } from '../../middlewares/auth.js';
 import { getSetting } from '../settings/settings.service.js';
 import { shiftBounds } from '../daily-logs/dailyLogs.service.js';
@@ -89,20 +90,50 @@ async function findReport(id, user) {
   return rows[0];
 }
 
-export async function listReports({ site_id: siteId, date, area }, user) {
+const ORDER = {
+  recent: 'r.report_date DESC, r.created_at DESC',
+  oldest: 'r.report_date ASC, r.created_at ASC',
+  site: 's.name, r.report_date DESC, r.created_at',
+  area: 'r.area, r.report_date DESC, r.created_at',
+};
+
+/**
+ * Un día (por defecto hoy, o la última noche para la cuidadora) o un rango de fechas,
+ * con filtro por áreas, texto (en el reporte o el nombre de quien lo escribió) y orden.
+ */
+export async function listReports({ site_id: siteId, date, from, to, area, areas, q, sort }, user) {
   const dates = await openDates();
+  const range = Boolean(from || to);
   // Sin fecha: a la cuidadora se le muestra la noche abierta (o la última); al resto, hoy
   const day = date ?? (nightOnly(user) ? dates.last_night : dates.today);
-  const params = [day];
-  const where = ['r.report_date = $1'];
+  const params = [];
+  const where = [];
+  if (range) {
+    if (from) where.push(`r.report_date >= $${params.push(from)}`);
+    if (to) where.push(`r.report_date <= $${params.push(to)}`);
+  } else {
+    where.push(`r.report_date = $${params.push(day)}`);
+  }
   if (siteId) where.push(`r.site_id = $${params.push(siteId)}`);
   if (nightOnly(user)) where.push(`r.area = $${params.push(NIGHT_AREA)}`);
+  else if (areas?.length) where.push(`r.area = ANY($${params.push(areas)}::text[])`);
   else if (area) where.push(`r.area = $${params.push(area)}`);
+  if (q) {
+    const like = `%${escapeLike(q.toLowerCase())}%`;
+    where.push(`(lower(r.body) LIKE $${params.push(like)} OR lower(u.full_name) LIKE $${params.length})`);
+  }
   const { rows } = await query(
-    `SELECT ${COLUMNS} ${FROM} WHERE ${where.join(' AND ')} ORDER BY s.name, r.created_at`,
+    `SELECT ${COLUMNS} ${FROM} WHERE ${where.join(' AND ')} ORDER BY ${ORDER[sort] ?? ORDER.recent} LIMIT 500`,
     params,
   );
-  return { date: day, ...dates, night_only: nightOnly(user), data: rows.map(decorate(user, dates)) };
+  return {
+    date: range ? null : day,
+    from: from ?? null,
+    to: to ?? null,
+    ...dates,
+    night_only: nightOnly(user),
+    data: rows.map(decorate(user, dates)),
+  };
 }
 
 /** Se crea con la fecha abierta del área: hoy, o la noche en curso. Uno por sede, fecha y área. */

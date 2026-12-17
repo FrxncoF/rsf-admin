@@ -5,7 +5,13 @@ import { AppError } from '../utils/AppError.js';
 import { findUserById, toPublicUser } from '../modules/users/users.service.js';
 import { isTokenRevoked } from '../modules/auth/auth.service.js';
 
-export const ROLES = Object.freeze({ ADMIN: 'ADMIN', ENCARGADA: 'ENCARGADA', CUIDADORA: 'CUIDADORA', SOPORTE: 'SOPORTE' });
+export const ROLES = Object.freeze({
+  ADMIN: 'ADMIN',
+  DIRECCION_TECNICA: 'DIRECCION_TECNICA',
+  ENCARGADA: 'ENCARGADA',
+  CUIDADORA: 'CUIDADORA',
+  SOPORTE: 'SOPORTE',
+});
 
 /** SOPORTE puede todo lo que puede un ADMIN. */
 export const hasAdminAccess = (user) => user?.role === ROLES.ADMIN || user?.role === ROLES.SOPORTE;
@@ -65,11 +71,13 @@ function touchPresence(userId) {
  * Uso: router.post('/', verifyToken, verifyRole(['ADMIN']), handler).
  * Donde se permite ADMIN también se permite SOPORTE.
  * Donde se permite CUIDADORA también se permite ENCARGADA (cuidadora + Reportes Diarios).
+ * Donde se permite ENCARGADA (o CUIDADORA) también DIRECCION_TECNICA (encargada + Informe de DT).
  */
 export function verifyRole(allowedRoles) {
   const allowed = [...allowedRoles];
   if (allowed.includes(ROLES.ADMIN)) allowed.push(ROLES.SOPORTE);
   if (allowed.includes(ROLES.CUIDADORA)) allowed.push(ROLES.ENCARGADA);
+  if (allowed.includes(ROLES.ENCARGADA)) allowed.push(ROLES.DIRECCION_TECNICA);
   return (req, _res, next) => {
     if (!req.user) throw AppError.unauthorized();
     if (!allowed.includes(req.user.role)) throw AppError.forbidden();

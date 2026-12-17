@@ -54,7 +54,7 @@ export default function PillboxPage() {
   async function openPrint() {
     if (!pdf.file) return;
     try {
-      const result = installed ? await sharePdf(pdf.file) : openPdfInTab(pdf.file);
+      const result = installed ? await sharePdf({ ...pdf.file, title: 'Pastillero semanal' }) : openPdfInTab(pdf.file);
       const notes = {
         retry: 'Toca el botón de nuevo para abrir el menú.',
         downloaded: 'El PDF se descargó: ábrelo para imprimirlo o compartirlo.',
