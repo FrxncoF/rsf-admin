@@ -12,7 +12,7 @@ import { formatRut, isValidRut } from '@/lib/rut';
 import { AREA_GROUPS, AREAS, COUNTS, STATUS, VISIT_TYPES, durationLabel, dtReportsApi, minutesBetween, resultOf } from './catalog';
 
 const todayCL = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date());
-const NOTE_MAX = 300;
+const NOTE_MAX = 2000;
 
 const EMPTY = {
   site_id: '',
@@ -364,7 +364,7 @@ export default function DtReportFormPage() {
 
       <Section title="Observación general" aside={`opcional · ${values.note.length}/${NOTE_MAX}`}>
         <textarea
-          rows={3}
+          rows={6}
           maxLength={NOTE_MAX}
           value={values.note}
           onChange={(e) => set({ note: e.target.value })}

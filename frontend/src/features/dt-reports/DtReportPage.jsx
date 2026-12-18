@@ -203,7 +203,7 @@ export default function DtReportPage() {
         {report.note && (
           <>
             <H3>Observación general</H3>
-            <p className="text-sm text-slate-800">{report.note}</p>
+            <p className="whitespace-pre-line text-sm text-slate-800">{report.note}</p>
           </>
         )}
 

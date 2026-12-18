@@ -38,7 +38,7 @@ export const saveSchema = z
       .default({}),
     checklist: z.record(z.enum(AREAS), z.enum(AREA_STATUS)).default({}),
     findings: z.array(findingSchema).max(40, 'Máximo 40 hallazgos').default([]),
-    note: optionalText(300),
+    note: optionalText(2000),
     // RUN de quien firma: RUT chileno válido (módulo 11), se guarda como 12345678-5
     signer_run: z
       .string()
