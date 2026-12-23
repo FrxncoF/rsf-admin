@@ -116,19 +116,25 @@ async function sendViaZohoApiOnce({ from, to, subject, text, html }) {
 }
 
 /** Envía por la API; ante 429 espera y reintenta (hasta 3 veces). Cualquier otro error se lanza de inmediato. */
+/** Devuelve cuántos intentos hizo; si falla, el error lleva `attempts`. */
 async function sendViaZohoApi(message) {
   for (let attempt = 0; ; attempt++) {
     try {
       await sendViaZohoApiOnce(message);
       if (attempt > 0) console.log(`[correo] enviado a ${maskTo(message.to)} después de ${attempt} reintento(s) por límite de Zoho`);
-      return;
+      return attempt + 1;
     } catch (err) {
-      if (!(err instanceof RateLimitedError)) throw err;
+      if (!(err instanceof RateLimitedError)) {
+        err.attempts = attempt + 1;
+        throw err;
+      }
       if (attempt >= RETRY_DELAYS_MS.length) {
         console.error(
           `[correo] ENVÍO FALLIDO a ${maskTo(message.to)} («${message.subject}»): Zoho siguió limitando después de ${attempt + 1} intentos. ${err.message}`,
         );
-        throw new Error(`Zoho limitó los envíos y no se pudo enviar después de ${attempt + 1} intentos`);
+        const final = new Error(`Zoho limitó los envíos y no se pudo enviar después de ${attempt + 1} intentos`);
+        final.attempts = attempt + 1;
+        throw final;
       }
       const base = err.retryAfterMs ?? RETRY_DELAYS_MS[attempt];
       const wait = Math.min(MAX_RETRY_AFTER_MS, base) + Math.floor(Math.random() * 1000);
@@ -156,18 +162,23 @@ function getTransporter() {
 }
 
 /**
- * Envía un correo. Devuelve { sent, mode }. En modo consola no se envía: se muestra en el registro.
+ * Envía un correo. Devuelve { sent, mode, attempts } (si falla, el error lleva `attempts`). En modo consola no se envía: se muestra en el registro.
  * `from` (opcional, por defecto MAIL_FROM) y `replyTo` (opcional; solo SMTP, la API de Zoho no lo admite).
  */
 export async function sendMail({ from = env.smtp.from, replyTo, to, subject, text, html }) {
   const mode = mailMode();
   if (mode === 'zoho-api') {
-    await sendViaZohoApi({ from, to, subject, text, html });
-    return { sent: true, mode };
+    const attempts = await sendViaZohoApi({ from, to, subject, text, html });
+    return { sent: true, mode, attempts };
   }
   if (mode === 'smtp') {
-    await getTransporter().sendMail({ from, replyTo, to, subject, text, html });
-    return { sent: true, mode };
+    try {
+      await getTransporter().sendMail({ from, replyTo, to, subject, text, html });
+    } catch (err) {
+      err.attempts = 1;
+      throw err;
+    }
+    return { sent: true, mode, attempts: 1 };
   }
   console.log(
     [
@@ -183,7 +194,7 @@ export async function sendMail({ from = env.smtp.from, replyTo, to, subject, tex
       '',
     ].join('\n'),
   );
-  return { sent: false, console: true, mode };
+  return { sent: false, console: true, mode, attempts: 0 };
 }
 
 /** Plantilla simple con el logo y un botón (los clientes de correo no soportan CSS externo). */

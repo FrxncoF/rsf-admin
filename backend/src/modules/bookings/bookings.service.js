@@ -2,7 +2,7 @@ import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { query, withTransaction } from '../../db/pool.js';
 import { AppError } from '../../utils/AppError.js';
-import { sendMail, visitasSender } from '../../utils/mailer.js';
+import { mailMode, sendMail, visitasSender } from '../../utils/mailer.js';
 import { getSetting } from '../settings/settings.service.js';
 import { buildBookingEmail, googleCalendarUrl } from './bookingEmails.js';
 
@@ -323,62 +323,111 @@ function calendarFor(b, id) {
   });
 }
 
+const MODE_ERROR = 'Correo en modo prueba: sin credenciales de envío (se mostró en el registro)';
+const clip = (text, n = 300) => String(text ?? '').slice(0, n);
+
+/** ¿El aviso todavía corresponde al estado de la reserva? (ej. no reenviar una confirmación ya cancelada) */
+const kindMatchesStatus = (kind, status) => ({ REJECTED: 'REJECTED', CANCELLED: 'CANCELLED' }[kind] ?? 'CONFIRMED') === status;
+
+async function loadBookingForMail(bookingId) {
+  const { rows } = await query(
+    `SELECT b.id, b.code, b.email, b.status, b.visitor_name, b.reject_reason, b.resident_name_input,
+            to_char(b.visit_date, 'YYYY-MM-DD') AS date, to_char(b.start_time, 'HH24:MI') AS start,
+            to_char(b.end_time, 'HH24:MI') AS "end", s.name AS site_name, s.address AS site_address,
+            r.first_name AS resident_first_name, r.last_name AS resident_last_name,
+            (b.visit_date + b.start_time) > (now() AT TIME ZONE 'America/Santiago') AS upcoming
+       FROM visit_bookings b
+       JOIN sites s ON s.id = b.site_id
+       LEFT JOIN residents r ON r.id = b.resident_id
+      WHERE b.id = $1`,
+    [bookingId],
+  );
+  return rows[0] ?? null;
+}
+
+function mailFor(b, kind) {
+  const data = {
+    firstName: String(b.visitor_name).trim().split(/\s+/)[0],
+    residentLabel: b.resident_first_name ? shortName(b.resident_first_name, b.resident_last_name) : b.resident_name_input,
+    siteName: b.site_name,
+    siteAddress: b.site_address,
+    date: b.date,
+    start: b.start,
+    end: b.end,
+    code: b.code,
+    cancelUrl: cancelUrl(b.id),
+    reason: b.reject_reason,
+  };
+  if (kind === 'CONFIRMED_AUTO' || kind === 'CONFIRMED_TEAM') data.calendarUrl = calendarFor(data, b.id);
+  return buildBookingEmail(kind, data);
+}
+
+/** Último correo en la reserva (para el aviso "no se pudo enviar" en Visitas). */
+const setBookingEmailState = (bookingId, kind, sent, error) =>
+  query(`UPDATE visit_bookings SET email_kind = $2, email_sent_at = $3, email_error = $4 WHERE id = $1`, [
+    bookingId,
+    kind,
+    sent ? new Date() : null,
+    error ? clip(error) : null,
+  ]);
+
 /**
- * Envía el correo de la reserva (si tiene correo y la visita aún no empieza) y deja registro
- * en email_kind / email_sent_at / email_error. Nunca lanza: se llama sin esperar (`void notify(...)`)
- * para que ni la familia ni el equipo esperen a Zoho, y un fallo del correo no deshace la reserva.
- * Devuelve { sent, skipped, error } (lo usa "Reenviar" en Soporte).
+ * Envía un correo de la reserva y lo deja en el registro (booking_emails): la fila se crea antes de
+ * enviar (PENDING), así un envío que se corta por un reinicio queda a la vista y se reintenta al arrancar.
+ * No lanza errores: el aviso nunca debe romper la reserva. Devuelve { sent, skipped, error, logId }.
  */
-async function notify(bookingId, kind) {
+async function notify(bookingId, kind, { origin = 'AUTO', requestedBy = null } = {}) {
+  let logId = null;
   try {
-    const { rows } = await query(
-      `SELECT b.id, b.code, b.email, b.visitor_name, b.reject_reason, b.resident_name_input,
-              to_char(b.visit_date, 'YYYY-MM-DD') AS date, to_char(b.start_time, 'HH24:MI') AS start,
-              to_char(b.end_time, 'HH24:MI') AS "end", s.name AS site_name, s.address AS site_address,
-              r.first_name AS resident_first_name, r.last_name AS resident_last_name,
-              (b.visit_date + b.start_time) > (now() AT TIME ZONE 'America/Santiago') AS upcoming
-         FROM visit_bookings b
-         JOIN sites s ON s.id = b.site_id
-         LEFT JOIN residents r ON r.id = b.resident_id
-        WHERE b.id = $1`,
-      [bookingId],
-    );
-    const b = rows[0];
+    const b = await loadBookingForMail(bookingId);
     if (!b?.email) return { sent: false, skipped: 'La reserva no tiene correo' };
     if (!b.upcoming) return { sent: false, skipped: 'La visita ya pasó' };
-    const data = {
-      firstName: String(b.visitor_name).trim().split(/\s+/)[0],
-      residentLabel: b.resident_first_name ? shortName(b.resident_first_name, b.resident_last_name) : b.resident_name_input,
-      siteName: b.site_name,
-      siteAddress: b.site_address,
-      date: b.date,
-      start: b.start,
-      end: b.end,
-      code: b.code,
-      cancelUrl: cancelUrl(b.id),
-      reason: b.reject_reason,
-    };
-    if (kind === 'CONFIRMED_AUTO' || kind === 'CONFIRMED_TEAM') data.calendarUrl = calendarFor(data, b.id);
-    const mail = buildBookingEmail(kind, data);
+    const mail = mailFor(b, kind);
+    const { rows } = await query(
+      `INSERT INTO booking_emails (booking_id, kind, to_email, subject, origin, requested_by, mode)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [b.id, kind, b.email, clip(mail.subject, 200), origin, requestedBy, mailMode()],
+    );
+    logId = rows[0].id;
     // Remitente visitas@ (MAIL_FROM_VISITAS): soporte@ queda para contraseñas y avisos del sistema
     const result = await sendMail({ ...visitasSender(), to: b.email, ...mail });
-    const error = result.sent ? null : 'Correo en modo prueba: sin credenciales de envío (se mostró en el registro)';
-    await query(`UPDATE visit_bookings SET email_kind = $2, email_sent_at = $3, email_error = $4 WHERE id = $1`, [
-      b.id,
-      kind,
-      result.sent ? new Date() : null,
-      error,
-    ]);
-    return { sent: result.sent, error };
+    const error = result.sent ? null : MODE_ERROR;
+    await query(
+      `UPDATE booking_emails SET status = $2, mode = $3, attempts = $4, error = $5, sent_at = $6, updated_at = now() WHERE id = $1`,
+      [logId, result.sent ? 'SENT' : 'FAILED', result.mode, result.attempts ?? 0, error, result.sent ? new Date() : null],
+    );
+    await setBookingEmailState(b.id, kind, result.sent, error);
+    return { sent: result.sent, error, logId };
   } catch (err) {
     console.error(`[correo] reserva ${bookingId} (${kind}):`, err.message);
-    await query(`UPDATE visit_bookings SET email_kind = $2, email_sent_at = NULL, email_error = $3 WHERE id = $1`, [
-      bookingId,
-      kind,
-      String(err.message).slice(0, 300),
-    ]).catch(() => {});
-    return { sent: false, error: err.message };
+    if (logId) {
+      await query(`UPDATE booking_emails SET status = 'FAILED', attempts = $2, error = $3, updated_at = now() WHERE id = $1`, [
+        logId,
+        err.attempts ?? 1,
+        clip(err.message),
+      ]).catch(() => {});
+    }
+    await setBookingEmailState(bookingId, kind, false, err.message).catch(() => {});
+    return { sent: false, error: err.message, logId };
   }
+}
+
+/**
+ * Al arrancar: correos que quedaron PENDING (el servidor se reinició mientras se enviaban).
+ * Si la visita aún no ocurre y el aviso sigue correspondiendo, se reenvía; si no, queda como fallido.
+ */
+export async function recoverPendingEmails() {
+  const { rows } = await query(`SELECT id, booking_id, kind, origin, requested_by FROM booking_emails WHERE status = 'PENDING' ORDER BY id`);
+  for (const row of rows) {
+    const b = await loadBookingForMail(row.booking_id);
+    const stillValid = b?.email && b.upcoming && kindMatchesStatus(row.kind, b.status);
+    await query(`UPDATE booking_emails SET status = 'FAILED', error = $2, updated_at = now() WHERE id = $1`, [
+      row.id,
+      stillValid ? 'Se interrumpió el envío (reinicio del servidor): se reintentó al arrancar' : 'Se interrumpió el envío (reinicio del servidor) y ya no corresponde reenviarlo',
+    ]);
+    if (stillValid) await notify(row.booking_id, row.kind, { origin: 'RECOVERY', requestedBy: row.requested_by });
+  }
+  if (rows.length) console.log(`[correo] ${rows.length} envío(s) interrumpido(s) revisados al arrancar`);
 }
 
 export async function createPublicBooking(input, ip) {
@@ -567,20 +616,131 @@ export async function listFailedEmails() {
   return rows;
 }
 
-/** Reenvía el último correo de una reserva, si su estado todavía corresponde a ese aviso. */
-export async function resendBookingEmail(id) {
-  const { rows } = await query('SELECT email_kind, status FROM visit_bookings WHERE id = $1', [id]);
-  const b = rows[0];
-  if (!b) throw AppError.notFound('Reserva no encontrada');
-  if (!b.email_kind) throw AppError.conflict('Esta reserva no tiene un correo pendiente.');
-  const expected = { REJECTED: 'REJECTED', CANCELLED: 'CANCELLED' }[b.email_kind] ?? 'CONFIRMED';
-  if (b.status !== expected) {
+async function resend(bookingId, kind, requestedBy) {
+  const { rows } = await query('SELECT status FROM visit_bookings WHERE id = $1', [bookingId]);
+  if (!rows[0]) throw AppError.notFound('Reserva no encontrada');
+  if (!kindMatchesStatus(kind, rows[0].status)) {
     throw AppError.conflict('La reserva cambió de estado desde ese aviso (por ejemplo, la cancelaron): ya no corresponde reenviarlo.');
   }
-  const result = await notify(id, b.email_kind);
+  const result = await notify(bookingId, kind, { origin: 'RESEND', requestedBy });
   if (result.skipped) throw AppError.conflict(result.skipped);
   if (!result.sent) throw AppError.badRequest(`No se pudo enviar: ${result.error}`);
   return { sent: true };
+}
+
+/** Reenvía el último correo de una reserva (tarjeta "Correos sin enviar"). */
+export async function resendBookingEmail(id, requestedBy = null) {
+  const { rows } = await query('SELECT email_kind FROM visit_bookings WHERE id = $1', [id]);
+  if (!rows[0]) throw AppError.notFound('Reserva no encontrada');
+  if (!rows[0].email_kind) throw AppError.conflict('Esta reserva no tiene un correo pendiente.');
+  return resend(id, rows[0].email_kind, requestedBy);
+}
+
+/** Reenvía un correo puntual del registro (Soporte → Correos). */
+export async function resendLoggedEmail(logId, requestedBy = null) {
+  const { rows } = await query('SELECT booking_id, kind FROM booking_emails WHERE id = $1', [logId]);
+  if (!rows[0]) throw AppError.notFound('Correo no encontrado');
+  return resend(rows[0].booking_id, rows[0].kind, requestedBy);
+}
+
+// --- Registro de correos (Soporte) ---
+
+/** Registro paginado con filtros: estado, tipo, texto (código, correo o nombre) y días hacia atrás. */
+export async function listEmailLog({ status, kind, search, days, page, pageSize }) {
+  const where = [];
+  const params = [];
+  const add = (sql, value) => {
+    params.push(value);
+    where.push(sql.replaceAll('$?', `$${params.length}`));
+  };
+  if (status === 'STUCK') where.push(`e.status = 'PENDING' AND e.updated_at < now() - interval '5 minutes'`);
+  else if (status) add('e.status = $?', status);
+  if (kind === 'CONFIRMED') where.push(`e.kind IN ('CONFIRMED_AUTO', 'CONFIRMED_TEAM')`);
+  else if (kind) add('e.kind = $?', kind);
+  if (search) add(`(lower(b.code) LIKE $? OR lower(e.to_email) LIKE $? OR lower(b.visitor_name) LIKE $?)`, `%${search.toLowerCase()}%`);
+  if (days) add(`e.created_at >= now() - make_interval(days => $?)`, days);
+  params.push(pageSize, (page - 1) * pageSize);
+  const { rows } = await query(
+    `SELECT e.id, e.booking_id, e.kind, e.to_email, e.subject, e.status, e.mode, e.attempts, e.error, e.origin,
+            e.created_at, e.updated_at, e.sent_at, u.full_name AS requested_by_name,
+            b.code, b.status AS booking_status, b.visitor_name, b.phone, s.name AS site_name,
+            to_char(b.visit_date, 'YYYY-MM-DD') AS visit_date, to_char(b.start_time, 'HH24:MI') AS start,
+            (b.visit_date + b.start_time) > (now() AT TIME ZONE 'America/Santiago') AS upcoming,
+            COUNT(*) OVER() AS total_count
+       FROM booking_emails e
+       JOIN visit_bookings b ON b.id = e.booking_id
+       JOIN sites s ON s.id = b.site_id
+       LEFT JOIN users u ON u.id = e.requested_by
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY e.created_at DESC, e.id DESC
+      LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params,
+  );
+  const total = rows.length ? Number(rows[0].total_count) : 0;
+  return {
+    data: rows.map(({ total_count: _t, ...r }) => ({ ...r, can_resend: r.upcoming && kindMatchesStatus(r.kind, r.booking_status) })),
+    meta: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+  };
+}
+
+/** Resumen para Soporte: envíos de hoy / 7 / 30 días, intentos y últimos problemas. */
+export async function emailStats() {
+  const { rows } = await query(
+    `SELECT
+       COUNT(*) FILTER (WHERE status = 'SENT' AND created_at >= date_trunc('day', now() AT TIME ZONE 'America/Santiago') AT TIME ZONE 'America/Santiago') AS sent_today,
+       COUNT(*) FILTER (WHERE status = 'SENT' AND created_at >= now() - interval '7 days') AS sent_7d,
+       COUNT(*) FILTER (WHERE status = 'FAILED' AND created_at >= now() - interval '7 days') AS failed_7d,
+       COUNT(*) FILTER (WHERE status = 'SENT' AND created_at >= now() - interval '30 days') AS sent_30d,
+       COUNT(*) FILTER (WHERE status = 'FAILED' AND created_at >= now() - interval '30 days') AS failed_30d,
+       COUNT(*) FILTER (WHERE attempts > 1 AND created_at >= now() - interval '7 days') AS retried_7d,
+       COUNT(*) FILTER (WHERE status = 'PENDING' AND updated_at < now() - interval '5 minutes') AS stuck,
+       COUNT(*) FILTER (WHERE status = 'PENDING') AS pending,
+       MAX(sent_at) AS last_sent_at,
+       MAX(updated_at) FILTER (WHERE status = 'FAILED') AS last_failed_at
+     FROM booking_emails`,
+  );
+  const { rows: last } = await query(`SELECT error FROM booking_emails WHERE status = 'FAILED' ORDER BY updated_at DESC LIMIT 1`);
+  const { rows: byKind } = await query(
+    `SELECT kind, COUNT(*) FILTER (WHERE status = 'SENT') AS sent, COUNT(*) FILTER (WHERE status = 'FAILED') AS failed
+       FROM booking_emails WHERE created_at >= now() - interval '30 days' GROUP BY kind`,
+  );
+  const n = (v) => Number(v ?? 0);
+  const r = rows[0];
+  return {
+    sent_today: n(r.sent_today),
+    sent_7d: n(r.sent_7d),
+    failed_7d: n(r.failed_7d),
+    sent_30d: n(r.sent_30d),
+    failed_30d: n(r.failed_30d),
+    retried_7d: n(r.retried_7d),
+    stuck: n(r.stuck),
+    pending: n(r.pending),
+    last_sent_at: r.last_sent_at,
+    last_failed_at: r.last_failed_at,
+    last_error: last[0]?.error ?? null,
+    by_kind: Object.fromEntries(byKind.map((k) => [k.kind, { sent: n(k.sent), failed: n(k.failed) }])),
+  };
+}
+
+/** Datos de ejemplo para ver una plantilla en Soporte (o enviársela a uno mismo). */
+export function sampleBookingEmail(kind) {
+  const date = new Date(Date.now() + 3 * 864e5).toLocaleDateString('en-CA', { timeZone: 'America/Santiago' });
+  const data = {
+    firstName: 'Carolina',
+    residentLabel: 'María G.',
+    siteName: 'Los Talaveras',
+    siteAddress: 'Dirección de la sede',
+    date,
+    start: '15:00',
+    end: '16:00',
+    code: 'EJEMPL',
+    cancelUrl: `${env.appUrl}/reservar/cancelar/ejemplo`,
+    reason: 'Ejemplo de motivo escrito por el equipo.',
+  };
+  if (kind === 'CONFIRMED_AUTO' || kind === 'CONFIRMED_TEAM') {
+    data.calendarUrl = googleCalendarUrl({ title: 'Visita de ejemplo', date, start: '15:00', end: '16:00', location: 'Residencia San Francisco', details: 'Ejemplo' });
+  }
+  return buildBookingEmail(kind, data);
 }
 
 // --- Panel interno ---
@@ -697,7 +857,7 @@ export async function confirmBooking(id, user) {
     [id, user.id],
   );
   if (!rowCount) throw AppError.conflict('La reserva ya no está pendiente de revisión.');
-  void notify(id, 'CONFIRMED_TEAM');
+  void notify(id, 'CONFIRMED_TEAM', { requestedBy: user.id });
   return getBooking(id);
 }
 
@@ -708,7 +868,7 @@ export async function rejectBooking(id, { reason }, user) {
     [id, reason, user.id],
   );
   if (!rowCount) throw AppError.conflict('La reserva ya estaba rechazada o cancelada.');
-  void notify(id, 'REJECTED');
+  void notify(id, 'REJECTED', { requestedBy: user.id });
   return getBooking(id);
 }
 
@@ -724,4 +884,6 @@ export async function anonymizeOldBookings() {
       WHERE anonymized_at IS NULL AND guardian_id IS NULL AND visit_date < current_date - interval '12 months'`,
   );
   await query(`UPDATE visit_bookings SET ip = NULL WHERE ip IS NOT NULL AND visit_date < current_date - interval '12 months'`);
+  // Registro de correos: el destinatario se borra a los 12 meses (igual que los datos de la reserva)
+  await query(`UPDATE booking_emails SET to_email = NULL WHERE to_email IS NOT NULL AND created_at < now() - interval '12 months'`);
 }

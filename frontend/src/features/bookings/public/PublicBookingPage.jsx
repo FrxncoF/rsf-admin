@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { Field, Input, PhoneInput, Select } from '@/components/ui/Form';
 import { Alert, Spinner } from '@/components/ui/Feedback';
 import { isValidLocalPhone } from '@/lib/phone';
-import { cn } from '@/lib/utils';
+import { cn, withMinDelay } from '@/lib/utils';
 import { MAX_FAMILY_NOTE, WARNING_NOTE, dayTitle, longDay, publicBookingsApi } from '../bookingsApi';
 import { SlotPicker } from '../SlotPicker';
 import { DocInput, docIsValid } from './DocInput';
@@ -132,7 +132,7 @@ export default function PublicBookingPage() {
               resident_name: visitor.resident_name.trim(),
             }),
       };
-      setDone(await publicBookingsApi.create(body));
+      setDone(await withMinDelay(publicBookingsApi.create(body)));
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       setError(err.message);
@@ -406,8 +406,8 @@ export default function PublicBookingPage() {
             <Users className="mt-0.5 size-4 shrink-0" /> {MAX_FAMILY_NOTE}
           </p>
           <Button size="lg" className="w-full" disabled={!slot.start} loading={busy} onClick={book}>
-            <CalendarCheck className="size-5" />
-            {slot.start ? `Reservar ${slot.start} del ${longDay(slot.date)}` : 'Elige día y horario'}
+            {!busy && <CalendarCheck className="size-5" />}
+            {busy ? 'Reservando tu visita…' : slot.start ? `Reservar ${slot.start} del ${longDay(slot.date)}` : 'Elige día y horario'}
           </Button>
         </div>
       )}

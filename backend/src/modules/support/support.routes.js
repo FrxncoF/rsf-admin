@@ -6,7 +6,7 @@ import { CATALOGS, getSetting, setSetting } from '../settings/settings.service.j
 import { bookingSettingsSchema } from '../bookings/bookings.validators.js';
 import * as bookings from '../bookings/bookings.service.js';
 import { shiftSettingsSchema } from '../daily-logs/dailyLogs.validators.js';
-import { emailLayout, mailConfigured, mailMode, sendMail } from '../../utils/mailer.js';
+import { emailLayout, mailConfigured, mailMode, sendMail, visitasSender } from '../../utils/mailer.js';
 import { env } from '../../config/env.js';
 import * as support from './support.service.js';
 import { createBackup, listBackups } from './backups.service.js';
@@ -153,7 +153,44 @@ supportRouter.get('/booking-emails/failed', async (_req, res) => {
 });
 
 supportRouter.post('/booking-emails/:id/resend', async (req, res) => {
-  res.json({ data: await bookings.resendBookingEmail(parseId(req.params)) });
+  res.json({ data: await bookings.resendBookingEmail(parseId(req.params), req.user.id) });
+});
+
+// --- Registro de correos de visitas (Soporte → Correos) ---
+const EMAIL_KINDS = ['CONFIRMED_AUTO', 'CONFIRMED_TEAM', 'REJECTED', 'CANCELLED'];
+
+supportRouter.get('/email-log', async (req, res) => {
+  const schema = z.object({
+    ...pageQuery,
+    status: z.enum(['SENT', 'FAILED', 'PENDING', 'STUCK']).optional().catch(undefined),
+    kind: z.enum([...EMAIL_KINDS, 'CONFIRMED']).optional().catch(undefined),
+    search: z.string().trim().max(100).optional(),
+    days: z.coerce.number().int().min(1).max(400).optional().catch(undefined),
+  });
+  res.json(await bookings.listEmailLog(parse(schema, req.query)));
+});
+
+supportRouter.get('/email-log/stats', async (_req, res) => {
+  res.json({ data: { ...(await bookings.emailStats()), mode: mailMode(), from_visitas: env.smtp.fromVisitas || env.smtp.from } });
+});
+
+supportRouter.post('/email-log/:logId/resend', async (req, res) => {
+  const { logId } = parse(z.object({ logId: z.coerce.number().int().positive() }), req.params);
+  res.json({ data: await bookings.resendLoggedEmail(logId, req.user.id) });
+});
+
+// Plantillas: vista previa con datos de ejemplo y envío de prueba al correo de quien está conectado
+supportRouter.get('/email-templates/:kind', async (req, res) => {
+  const { kind } = parse(z.object({ kind: z.enum(EMAIL_KINDS) }), req.params);
+  const { subject, html } = bookings.sampleBookingEmail(kind);
+  res.json({ data: { subject, html } });
+});
+
+supportRouter.post('/email-templates/:kind/test', async (req, res) => {
+  const { kind } = parse(z.object({ kind: z.enum(EMAIL_KINDS) }), req.params);
+  const mail = bookings.sampleBookingEmail(kind);
+  const result = await sendMail({ ...visitasSender(), to: req.user.email, ...mail, subject: `[Prueba] ${mail.subject}` });
+  res.json({ data: { sent: result.sent, mode: result.mode, to: req.user.email } });
 });
 
 supportRouter.put('/settings/banner', async (req, res) => {
