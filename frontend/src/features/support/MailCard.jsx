@@ -45,7 +45,7 @@ export function MailCard() {
           <Mail className="size-5 text-brand-600" /> Correo saliente
         </CardTitle>
         <p className="text-sm text-slate-500">
-          Se usa para "Olvidé mi contraseña". Las credenciales van solo en el archivo .env del servidor. En DigitalOcean se usa la API de Zoho
+          Se usa para "Olvidé mi contraseña" y para los avisos de visitas (confirmación y anulación). Las credenciales van solo en el archivo .env del servidor. En DigitalOcean se usa la API de Zoho
           (los puertos SMTP están bloqueados).
         </p>
       </CardHeader>
@@ -67,6 +67,8 @@ export function MailCard() {
               </dd>
               <dt className="text-slate-500">Remitente</dt>
               <dd className="break-all text-slate-800">{info.from}</dd>
+              <dt className="text-slate-500">Remitente visitas</dt>
+              <dd className="break-all text-slate-800">{info.from_visitas}</dd>
               <dt className="text-slate-500">Servidor</dt>
               <dd className="text-slate-800">{info.host}</dd>
               <dt className="text-slate-500">Enlaces apuntan a</dt>

@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { formatUfValue } from '@/lib/money';
 import { ROLE_LABELS } from '@/components/layout/navigation';
 import { formatBytes, formatStamp } from './supportUtils';
+import { BookingEmailsCard } from './BookingEmailsCard';
 
 function formatUptime(seconds) {
   const d = Math.floor(seconds / 86400);
@@ -56,6 +57,8 @@ export function StatusTab() {
       </div>
 
       <PresencePanel users={presence} />
+
+      <BookingEmailsCard />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel title="Aplicación">

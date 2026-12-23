@@ -6,7 +6,9 @@ export const publicBookingsApi = {
   availability: (siteId) => api.get('/public/bookings/availability', { params: { site_id: siteId } }).then((r) => r.data),
   lookup: (body) => api.post('/public/bookings/lookup', body).then((r) => r.data),
   create: (body) => api.post('/public/bookings', body).then((r) => r.data),
-  cancel: (body) => api.post('/public/bookings/cancel', body).then((r) => r.data),
+  // Enlace personal "Cancelar mi visita" (correo de confirmación y pantalla final de la reserva)
+  visit: (token) => api.get(`/public/bookings/visit/${encodeURIComponent(token)}`).then((r) => r.data),
+  cancelVisit: (token) => api.post(`/public/bookings/visit/${encodeURIComponent(token)}/cancel`).then((r) => r.data),
 };
 
 /** Panel interno */
@@ -19,9 +21,9 @@ export const bookingsApi = {
 };
 
 export const BOOKING_STATUS = {
-  BOOKED: { label: 'Por revisar', variant: 'warning' },
+  BOOKED: { label: 'Por confirmar', variant: 'warning' },
   CONFIRMED: { label: 'Confirmada', variant: 'success' },
-  REJECTED: { label: 'Rechazada', variant: 'danger' },
+  REJECTED: { label: 'Anulada por el equipo', variant: 'danger' },
   CANCELLED: { label: 'Cancelada por el visitante', variant: 'muted' },
 };
 

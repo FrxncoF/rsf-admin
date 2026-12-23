@@ -4,9 +4,9 @@ import { verifyRole, verifyToken, ROLES } from '../../middlewares/auth.js';
 import { parse, parseId } from '../../utils/validation.js';
 import {
   availabilityQuerySchema,
-  cancelSchema,
   dayQuerySchema,
   lookupSchema,
+  manageTokenSchema,
   publicBookingSchema,
   rejectSchema,
   staffBookingSchema,
@@ -35,7 +35,8 @@ const lookupLimiter = limiter(15, 15, 'Demasiados intentos. Espera unos minutos 
 const bookingLimiter = limiter(60, 10, 'Demasiadas reservas desde esta conexión. Intenta más tarde o llama a la residencia.', {
   skipFailedRequests: true,
 });
-const cancelLimiter = limiter(15, 10, 'Demasiados intentos. Espera unos minutos e intenta nuevamente.');
+// Enlace personal: la firma no se puede adivinar, el límite solo frena scripts
+const manageLimiter = limiter(15, 60, 'Demasiados intentos. Espera unos minutos e intenta nuevamente.');
 
 publicBookingsRouter.get('/config', async (_req, res) => {
   res.json({ data: await bookings.getPublicConfig() });
@@ -54,8 +55,15 @@ publicBookingsRouter.post('/', bookingLimiter, async (req, res) => {
   res.status(201).json({ data: await bookings.createPublicBooking(parse(publicBookingSchema, req.body), req.ip) });
 });
 
-publicBookingsRouter.post('/cancel', cancelLimiter, async (req, res) => {
-  res.json({ data: await bookings.cancelPublicBooking(parse(cancelSchema, req.body)) });
+// Enlace "Ver o cancelar mi visita" (va en los correos y en la pantalla final de la reserva)
+publicBookingsRouter.get('/visit/:token', manageLimiter, async (req, res) => {
+  const { token } = parse(manageTokenSchema, req.params);
+  res.json({ data: await bookings.getManagedBooking(token) });
+});
+
+publicBookingsRouter.post('/visit/:token/cancel', manageLimiter, async (req, res) => {
+  const { token } = parse(manageTokenSchema, req.params);
+  res.json({ data: await bookings.cancelManagedBooking(token) });
 });
 
 // =====================================================================

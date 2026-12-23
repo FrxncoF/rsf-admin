@@ -15,8 +15,9 @@ export default function PrivacyPage() {
         <section>
           <h2 className="font-semibold text-slate-900">¿Qué datos pedimos y para qué?</h2>
           <p>
-            Nombre, apellido, RUT u otro documento y teléfono, junto con el residente que visitas y el horario elegido. Los usamos solo para
-            organizar las visitas, verificar que correspondan a la familia del residente y contactarte si hay que cambiar o cancelar la visita.
+            Nombre, apellido, RUT u otro documento, teléfono y correo, junto con el residente que visitas y el horario elegido. Los usamos solo
+            para organizar las visitas, verificar que correspondan a la familia del residente y avisarte por correo cuando tu visita se confirme o
+            se anule.
             No los compartimos con terceros ni los usamos para publicidad.
           </p>
         </section>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarClock, Check, ChevronLeft, ChevronRight, ExternalLink, Phone, Plus, ShieldAlert, ShieldCheck, ShieldQuestion, X } from 'lucide-react';
+import { CalendarClock, Check, ChevronLeft, ChevronRight, ExternalLink, Mail, MailWarning, Phone, Plus, ShieldAlert, ShieldCheck, ShieldQuestion, X } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -89,7 +89,7 @@ export default function BookingsPage() {
 
       {pendingOther.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200">
-          <ShieldAlert className="size-4" /> Por revisar en otros días:
+          <ShieldAlert className="size-4" /> Por confirmar en otros días:
           {pendingOther.map((p) => {
             const [wd, num] = shortDay(p.date);
             return (
@@ -202,6 +202,31 @@ function Verification({ booking: b }) {
   );
 }
 
+const EMAIL_KIND = {
+  CONFIRMED_AUTO: 'confirmación',
+  CONFIRMED_TEAM: 'confirmación',
+  REJECTED: 'anulación',
+  CANCELLED: 'cancelación',
+};
+
+/** Último correo de seguimiento: si salió o por qué falló (para llamar a la familia). */
+function EmailStatus({ booking: b }) {
+  if (!b.email_kind) return null;
+  const what = EMAIL_KIND[b.email_kind];
+  if (b.email_sent_at) {
+    return (
+      <span className="flex items-center gap-1 text-accent-700">
+        <Mail className="size-3" /> Correo de {what} enviado
+      </span>
+    );
+  }
+  return (
+    <Badge variant="danger" title={b.email_error ?? ''}>
+      <MailWarning className="size-3" /> No se pudo enviar el correo de {what}: llama a la familia
+    </Badge>
+  );
+}
+
 const residentName = (b) => (b.resident_id ? `${b.resident_first_name} ${b.resident_last_name}` : null);
 
 function BookingRow({ booking: b, showSite, onConfirm, onReject }) {
@@ -214,6 +239,7 @@ function BookingRow({ booking: b, showSite, onConfirm, onReject }) {
           <span className="font-semibold text-slate-900">{b.visitor_name}</span>
           <Badge variant={status.variant}>{status.label}</Badge>
           {b.source === 'STAFF' && <Badge variant="muted">Agendada por el equipo</Badge>}
+          {b.source === 'PUBLIC' && b.status === 'CONFIRMED' && !b.reviewed_by_name && <Badge variant="muted">Confirmada automáticamente</Badge>}
           <span className="font-mono text-xs text-slate-400">{b.code}</span>
         </div>
         <p className="text-sm text-slate-600">
@@ -236,7 +262,13 @@ function BookingRow({ booking: b, showSite, onConfirm, onReject }) {
               <Phone className="size-3" /> {formatPhone(b.phone)}
             </a>
           )}
+          {b.email && (
+            <a href={`mailto:${b.email}`} className="flex items-center gap-1 text-brand-700 hover:underline">
+              <Mail className="size-3" /> {b.email}
+            </a>
+          )}
           {b.doc_number && <span>{b.doc_type === 'RUT' ? `RUT ${formatRut(b.doc_number)}` : `Doc. ${b.doc_number}`}</span>}
+          <EmailStatus booking={b} />
           {b.status === 'REJECTED' && b.reject_reason && <span>Motivo: {b.reject_reason}</span>}
           {b.reviewed_by_name && <span>Revisó: {b.reviewed_by_name}</span>}
           {b.created_by_name && <span>Agendó: {b.created_by_name}</span>}
@@ -246,11 +278,11 @@ function BookingRow({ booking: b, showSite, onConfirm, onReject }) {
         <div className="flex shrink-0 gap-2">
           {b.status === 'BOOKED' && (
             <Button size="sm" onClick={onConfirm}>
-              <Check className="size-4" /> Confirmar
+              <Check className="size-4" /> Confirmar{b.email ? ' y avisar' : ''}
             </Button>
           )}
           <Button size="sm" variant="outline" className="text-red-700 hover:bg-red-50" onClick={onReject}>
-            <X className="size-4" /> Rechazar
+            <X className="size-4" /> Anular
           </Button>
         </div>
       )}
@@ -258,7 +290,7 @@ function BookingRow({ booking: b, showSite, onConfirm, onReject }) {
   );
 }
 
-/** Rechazar: primero hay que llamar al familiar para avisarle. */
+/** Anular: se avisa por correo si la reserva tiene uno; si no, hay que llamar al familiar. */
 function RejectDialog({ booking: b, onClose, onDone }) {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -286,26 +318,36 @@ function RejectDialog({ booking: b, onClose, onDone }) {
     <Dialog
       open={Boolean(b)}
       onClose={busy ? undefined : onClose}
-      title="Rechazar reserva"
+      title="Anular reserva"
       footer={
         <>
           <Button variant="outline" onClick={onClose} disabled={busy}>
             Volver
           </Button>
           <Button variant="destructive" onClick={reject} loading={busy}>
-            Ya llamé, rechazar
+            {b?.email ? 'Anular y enviar correo' : 'Ya llamé, anular'}
           </Button>
         </>
       }
     >
       {b && (
         <div className="space-y-4">
-          <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            <Phone className="mt-0.5 size-5 shrink-0" />
-            <p>
-              <strong>Debes llamar al familiar</strong> para avisarle que su visita se cancela. El sistema todavía no envía avisos automáticos.
-            </p>
-          </div>
+          {b.email ? (
+            <div className="flex items-start gap-3 rounded-xl border border-brand-200 bg-brand-50 p-3 text-sm text-brand-900">
+              <Mail className="mt-0.5 size-5 shrink-0" />
+              <p>
+                Se enviará un <strong>correo de anulación</strong> a <strong>{b.email}</strong>. El familiar verá el motivo tal cual lo escribas:
+                revisa la redacción y la ortografía, y no incluyas datos personales, de salud ni información privada de ningún residente.
+              </p>
+            </div>
+          ) : (
+            <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <Phone className="mt-0.5 size-5 shrink-0" />
+              <p>
+                Esta reserva no tiene correo: <strong>debes llamar al familiar</strong> para avisarle que su visita se anula.
+              </p>
+            </div>
+          )}
           <dl className="space-y-1.5 rounded-xl bg-slate-50 p-3 text-sm">
             <DataRow label="Quién visita">{b.visitor_name}</DataRow>
             <DataRow label="Teléfono">
@@ -338,8 +380,20 @@ function RejectDialog({ booking: b, onClose, onDone }) {
               <Phone className="size-4" /> Llamar a {b.visitor_name.split(' ')[0]}
             </a>
           )}
-          <Field label="Motivo (opcional)" htmlFor="reject_reason">
-            <Input id="reject_reason" maxLength={200} placeholder="Ej: no es familiar del residente" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <Field
+            label={b.email ? 'Motivo (lo verá el familiar en el correo)' : 'Motivo (opcional)'}
+            htmlFor="reject_reason"
+            hint={b.email ? `${reason.length}/200 · Ej: "Por un brote de influenza se suspendieron las visitas ese día."` : undefined}
+          >
+            <Input
+              id="reject_reason"
+              maxLength={200}
+              spellCheck
+              lang="es"
+              placeholder="Ej: no pudimos verificar el vínculo con el residente"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
           </Field>
           <Alert>{error}</Alert>
         </div>

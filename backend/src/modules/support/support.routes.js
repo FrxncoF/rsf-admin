@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { verifyRole, verifyToken, ROLES } from '../../middlewares/auth.js';
-import { parse } from '../../utils/validation.js';
+import { parse, parseId } from '../../utils/validation.js';
 import { CATALOGS, getSetting, setSetting } from '../settings/settings.service.js';
 import { bookingSettingsSchema } from '../bookings/bookings.validators.js';
+import * as bookings from '../bookings/bookings.service.js';
 import { shiftSettingsSchema } from '../daily-logs/dailyLogs.validators.js';
 import { emailLayout, mailConfigured, mailMode, sendMail } from '../../utils/mailer.js';
 import { env } from '../../config/env.js';
@@ -87,6 +88,7 @@ supportRouter.get('/mail', (_req, res) => {
       mode,
       host: mode === 'zoho-api' ? `${env.zoho.mailUrl} (API, HTTPS)` : `${env.smtp.host}:${env.smtp.port} (SMTP)`,
       from: env.smtp.from,
+      from_visitas: env.smtp.fromVisitas || env.smtp.from,
       app_url: env.appUrl,
     },
   });
@@ -129,6 +131,29 @@ supportRouter.get('/settings/bookings', async (_req, res) => {
 
 supportRouter.put('/settings/bookings', async (req, res) => {
   res.json({ data: await setSetting('bookings', parse(bookingSettingsSchema, req.body), req.user.id) });
+});
+
+// --- Reservas: dirección de las sedes y correos de visitas que no salieron ---
+
+supportRouter.get('/sites', async (_req, res) => {
+  res.json({ data: await bookings.listSitesWithAddress() });
+});
+
+supportRouter.put('/sites/:id', async (req, res) => {
+  const { id } = parse(z.object({ id: z.coerce.number().int().positive() }), req.params);
+  const { address } = parse(
+    z.object({ address: z.string().trim().max(200).nullish().transform((v) => v || null) }),
+    req.body,
+  );
+  res.json({ data: await bookings.setSiteAddress(id, address) });
+});
+
+supportRouter.get('/booking-emails/failed', async (_req, res) => {
+  res.json({ data: await bookings.listFailedEmails() });
+});
+
+supportRouter.post('/booking-emails/:id/resend', async (req, res) => {
+  res.json({ data: await bookings.resendBookingEmail(parseId(req.params)) });
 });
 
 supportRouter.put('/settings/banner', async (req, res) => {

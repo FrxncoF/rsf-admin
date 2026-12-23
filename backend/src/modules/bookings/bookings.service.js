@@ -1,7 +1,10 @@
-import { randomInt } from 'node:crypto';
+import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { env } from '../../config/env.js';
 import { query, withTransaction } from '../../db/pool.js';
 import { AppError } from '../../utils/AppError.js';
+import { sendMail, visitasSender } from '../../utils/mailer.js';
 import { getSetting } from '../settings/settings.service.js';
+import { buildBookingEmail, googleCalendarUrl } from './bookingEmails.js';
 
 // Reservas que ocupan cupo
 const ACTIVE = `('BOOKED', 'CONFIRMED')`;
@@ -259,13 +262,13 @@ async function insertBooking(row, block, beforeInsert) {
         const { rows } = await client.query(
           `INSERT INTO visit_bookings
              (code, site_id, resident_id, resident_name_input, guardian_id, visit_date, start_time, end_time,
-              doc_type, doc_number, visitor_name, phone, status, source, created_by, ip, relationship)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+              doc_type, doc_number, visitor_name, phone, status, source, created_by, ip, relationship, email)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
            RETURNING id, code`,
           [
             code, row.site_id, row.resident_id, row.resident_name_input, row.guardian_id, row.visit_date, block.start, block.end,
             row.doc_type, row.doc_number, row.visitor_name, row.phone, row.status, row.source, row.created_by ?? null, row.ip ?? null,
-            row.relationship ?? null,
+            row.relationship ?? null, row.email ?? null,
           ],
         );
         return rows[0];
@@ -281,12 +284,115 @@ async function insertBooking(row, block, beforeInsert) {
   });
 }
 
+// --- Enlace personal "Cancelar mi visita" ---
+// /reservar/cancelar/<id>.<firma>: la firma es un HMAC del id con una clave derivada de JWT_SECRET,
+// así no se guarda nada en la BD y el enlace se puede volver a armar para cada correo.
+// (Si se cambia JWT_SECRET, los enlaces ya enviados dejan de funcionar.)
+const LINK_KEY = createHmac('sha256', env.jwtSecret).update('visit-booking-links:v1').digest();
+const linkSignature = (id) => createHmac('sha256', LINK_KEY).update(id).digest('base64url').slice(0, 32);
+
+export const manageToken = (id) => `${id}.${linkSignature(id)}`;
+export const cancelUrl = (id) => `${env.appUrl}/reservar/cancelar/${manageToken(id)}`;
+
+/** Devuelve el id de la reserva si la firma es válida; si no, null. */
+function bookingIdFromToken(token) {
+  const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{32})$/.exec(String(token ?? ''));
+  if (!m) return null;
+  const expected = Buffer.from(linkSignature(m[1]));
+  const given = Buffer.from(m[2]);
+  return expected.length === given.length && timingSafeEqual(expected, given) ? m[1] : null;
+}
+
+// --- Correos de seguimiento ---
+
+/** Datos para el evento "Agregar a Google Calendar" de una visita confirmada. */
+function calendarFor(b, id) {
+  return googleCalendarUrl({
+    title: `Visita a ${b.residentLabel} · Residencia San Francisco`,
+    date: b.date,
+    start: b.start,
+    end: b.end,
+    location: b.siteAddress ? `Residencia San Francisco (sede ${b.siteName}), ${b.siteAddress}` : `Residencia San Francisco, sede ${b.siteName}`,
+    details: [
+      `Visita a ${b.residentLabel} en la sede ${b.siteName}.`,
+      `N° de reserva: ${b.code}`,
+      'Se recomienda un máximo de 2 familiares por visita.',
+      '',
+      `¿No puedes venir? Cancela la visita aquí: ${cancelUrl(id)}`,
+    ].join('\n'),
+  });
+}
+
+/**
+ * Envía el correo de la reserva (si tiene correo y la visita aún no empieza) y deja registro
+ * en email_kind / email_sent_at / email_error. Nunca lanza: se llama sin esperar (`void notify(...)`)
+ * para que ni la familia ni el equipo esperen a Zoho, y un fallo del correo no deshace la reserva.
+ * Devuelve { sent, skipped, error } (lo usa "Reenviar" en Soporte).
+ */
+async function notify(bookingId, kind) {
+  try {
+    const { rows } = await query(
+      `SELECT b.id, b.code, b.email, b.visitor_name, b.reject_reason, b.resident_name_input,
+              to_char(b.visit_date, 'YYYY-MM-DD') AS date, to_char(b.start_time, 'HH24:MI') AS start,
+              to_char(b.end_time, 'HH24:MI') AS "end", s.name AS site_name, s.address AS site_address,
+              r.first_name AS resident_first_name, r.last_name AS resident_last_name,
+              (b.visit_date + b.start_time) > (now() AT TIME ZONE 'America/Santiago') AS upcoming
+         FROM visit_bookings b
+         JOIN sites s ON s.id = b.site_id
+         LEFT JOIN residents r ON r.id = b.resident_id
+        WHERE b.id = $1`,
+      [bookingId],
+    );
+    const b = rows[0];
+    if (!b?.email) return { sent: false, skipped: 'La reserva no tiene correo' };
+    if (!b.upcoming) return { sent: false, skipped: 'La visita ya pasó' };
+    const data = {
+      firstName: String(b.visitor_name).trim().split(/\s+/)[0],
+      residentLabel: b.resident_first_name ? shortName(b.resident_first_name, b.resident_last_name) : b.resident_name_input,
+      siteName: b.site_name,
+      siteAddress: b.site_address,
+      date: b.date,
+      start: b.start,
+      end: b.end,
+      code: b.code,
+      cancelUrl: cancelUrl(b.id),
+      reason: b.reject_reason,
+    };
+    if (kind === 'CONFIRMED_AUTO' || kind === 'CONFIRMED_TEAM') data.calendarUrl = calendarFor(data, b.id);
+    const mail = buildBookingEmail(kind, data);
+    // Remitente visitas@ (MAIL_FROM_VISITAS): soporte@ queda para contraseñas y avisos del sistema
+    const result = await sendMail({ ...visitasSender(), to: b.email, ...mail });
+    const error = result.sent ? null : 'Correo en modo prueba: sin credenciales de envío (se mostró en el registro)';
+    await query(`UPDATE visit_bookings SET email_kind = $2, email_sent_at = $3, email_error = $4 WHERE id = $1`, [
+      b.id,
+      kind,
+      result.sent ? new Date() : null,
+      error,
+    ]);
+    return { sent: result.sent, error };
+  } catch (err) {
+    console.error(`[correo] reserva ${bookingId} (${kind}):`, err.message);
+    await query(`UPDATE visit_bookings SET email_kind = $2, email_sent_at = NULL, email_error = $3 WHERE id = $1`, [
+      bookingId,
+      kind,
+      String(err.message).slice(0, 300),
+    ]).catch(() => {});
+    return { sent: false, error: err.message };
+  }
+}
+
 export async function createPublicBooking(input, ip) {
   const settings = await getSettingsOrThrow({ publicSite: true });
   const now = await chileNow();
   const block = assertSlot(settings, now, input.date, input.start);
 
   const guardian = await findGuardianByDoc(input);
+  // Correo de los avisos: el que escribió al reservar o, si es apoderado y no escribió otro, el de su ficha
+  const email = input.email || guardian?.email || null;
+  if (!email) {
+    throw AppError.badRequest('Ingresa tu correo', { email: 'Ingresa tu correo: ahí te avisaremos sobre tu visita' });
+  }
+
   let row;
   let residentLabel;
   if (guardian) {
@@ -299,6 +405,10 @@ export async function createPublicBooking(input, ip) {
       guardian_id: guardian.id,
       visitor_name: guardian.full_name,
       phone: guardian.phone,
+      // Apoderado registrado visitando a su propio residente: queda confirmada sin revisión
+      // (el equipo igual puede anularla y se le avisa por correo).
+      email,
+      status: 'CONFIRMED',
     };
     residentLabel = shortName(resident.first_name, resident.last_name);
   } else {
@@ -319,12 +429,16 @@ export async function createPublicBooking(input, ip) {
       guardian_id: null,
       visitor_name: `${input.first_name} ${input.last_name}`,
       phone: input.phone,
+      email: input.email,
+      // Queda por confirmar: el equipo revisa que la visita corresponda y, si confirma, se avisa por correo.
+      // Mismo estado (y mismo mensaje en pantalla) coincida o no el residente: no se revela si existe.
+      status: 'BOOKED',
     };
     residentLabel = input.resident_name;
   }
 
   const saved = await insertBooking(
-    { ...row, visit_date: input.date, doc_type: input.doc_type, doc_number: input.doc_number, status: 'BOOKED', source: 'PUBLIC', ip },
+    { ...row, visit_date: input.date, doc_type: input.doc_type, doc_number: input.doc_number, source: 'PUBLIC', ip },
     block,
     (client) =>
       assertPublicLimits(client, limitsOf(settings), {
@@ -338,21 +452,135 @@ export async function createPublicBooking(input, ip) {
         residentId: guardian ? row.resident_id : null,
       }),
   );
-  const { rows } = await query('SELECT name FROM sites WHERE id = $1', [row.site_id]);
-  return { code: saved.code, date: input.date, start: block.start, end: block.end, site_name: rows[0].name, resident_label: residentLabel };
+  if (row.status === 'CONFIRMED') void notify(saved.id, 'CONFIRMED_AUTO');
+
+  const { rows } = await query('SELECT name, address FROM sites WHERE id = $1', [row.site_id]);
+  const view = { residentLabel, siteName: rows[0].name, siteAddress: rows[0].address, date: input.date, start: block.start, end: block.end, code: saved.code };
+  return {
+    code: saved.code,
+    status: row.status,
+    date: input.date,
+    start: block.start,
+    end: block.end,
+    site_name: rows[0].name,
+    resident_label: residentLabel,
+    site_address: rows[0].address,
+    // Completo, para que la persona vea a dónde le llegará la confirmación (también si es el de la ficha)
+    email: row.email,
+    manage_token: manageToken(saved.id),
+    // Solo para visitas confirmadas (una por confirmar todavía puede ser anulada)
+    calendar_url: row.status === 'CONFIRMED' ? calendarFor(view, saved.id) : null,
+  };
 }
 
-/** El visitante cancela con código + documento, hasta antes de que empiece el bloque. */
-export async function cancelPublicBooking({ code, doc_number: docNumber }) {
+// --- Enlace personal: cancelar (muestra qué visita es y pide confirmar) ---
+
+async function findByToken(token) {
+  const id = bookingIdFromToken(token);
+  if (!id) throw AppError.notFound('El enlace no es válido. Revisa que lo hayas copiado completo.');
   const { rows } = await query(
-    `UPDATE visit_bookings SET status = 'CANCELLED', cancelled_at = now()
-      WHERE code = $1 AND doc_number = $2 AND status IN ${ACTIVE}
-        AND (visit_date + start_time) > (now() AT TIME ZONE 'America/Santiago')
-      RETURNING to_char(visit_date, 'YYYY-MM-DD') AS date, to_char(start_time, 'HH24:MI') AS start`,
-    [code, docNumber],
+    `SELECT b.id, b.code, b.status, b.reject_reason, b.visitor_name, b.resident_name_input, b.source,
+            to_char(b.visit_date, 'YYYY-MM-DD') AS date, to_char(b.start_time, 'HH24:MI') AS start,
+            to_char(b.end_time, 'HH24:MI') AS "end", s.name AS site_name, s.address AS site_address,
+            r.first_name AS resident_first_name, r.last_name AS resident_last_name,
+            (b.guardian_id IS NOT NULL) AS is_guardian,
+            (b.visit_date + b.start_time) > (now() AT TIME ZONE 'America/Santiago') AS upcoming
+       FROM visit_bookings b
+       JOIN sites s ON s.id = b.site_id
+       LEFT JOIN residents r ON r.id = b.resident_id
+      WHERE b.id = $1 AND b.anonymized_at IS NULL`,
+    [id],
   );
-  if (!rows[0]) throw AppError.notFound('No encontramos una reserva vigente con ese código y documento.');
+  if (!rows[0]) throw AppError.notFound('No encontramos esta reserva.');
   return rows[0];
+}
+
+/** Lo que ve el visitante en su enlace: datos mínimos de la visita y si todavía puede cancelarla. */
+function toManagedView(b) {
+  const residentLabel =
+    b.is_guardian && b.resident_first_name ? shortName(b.resident_first_name, b.resident_last_name) : b.resident_name_input ?? '—';
+  const canCancel = ['BOOKED', 'CONFIRMED'].includes(b.status) && b.upcoming;
+  return {
+    code: b.code,
+    status: b.status,
+    date: b.date,
+    start: b.start,
+    end: b.end,
+    site_name: b.site_name,
+    visitor_first_name: String(b.visitor_name).trim().split(/\s+/)[0],
+    // Al visitante no registrado se le muestra lo que escribió (no se revela si el residente existe)
+    site_address: b.site_address,
+    resident_label: residentLabel,
+    reject_reason: b.status === 'REJECTED' ? b.reject_reason : null,
+    can_cancel: canCancel,
+    upcoming: b.upcoming,
+  };
+}
+
+export async function getManagedBooking(token) {
+  return toManagedView(await findByToken(token));
+}
+
+/** El visitante cancela desde su enlace, hasta antes de que empiece el bloque. Se le envía el comprobante. */
+export async function cancelManagedBooking(token) {
+  const booking = await findByToken(token);
+  const { rowCount } = await query(
+    `UPDATE visit_bookings SET status = 'CANCELLED', cancelled_at = now()
+      WHERE id = $1 AND status IN ${ACTIVE} AND (visit_date + start_time) > (now() AT TIME ZONE 'America/Santiago')`,
+    [booking.id],
+  );
+  if (!rowCount) {
+    const messages = {
+      CANCELLED: 'Esta visita ya estaba cancelada.',
+      REJECTED: 'Esta visita fue anulada por la residencia.',
+    };
+    throw AppError.conflict(messages[booking.status] ?? 'La visita ya comenzó o ya pasó: no se puede cancelar.');
+  }
+  void notify(booking.id, 'CANCELLED');
+  return toManagedView(await findByToken(token));
+}
+
+// --- Soporte: dirección de las sedes y correos que no salieron ---
+
+export async function listSitesWithAddress() {
+  const { rows } = await query('SELECT id, name, address FROM sites ORDER BY name');
+  return rows;
+}
+
+export async function setSiteAddress(id, address) {
+  const { rows } = await query('UPDATE sites SET address = $2 WHERE id = $1 RETURNING id, name, address', [id, address]);
+  if (!rows[0]) throw AppError.notFound('Sede no encontrada');
+  return rows[0];
+}
+
+/** Correos de visitas que no se pudieron enviar, de visitas que todavía no ocurren (el resto ya no sirve). */
+export async function listFailedEmails() {
+  const { rows } = await query(
+    `SELECT b.id, b.code, b.status, b.email, b.phone, b.visitor_name, b.email_kind, b.email_error, s.name AS site_name,
+            to_char(b.visit_date, 'YYYY-MM-DD') AS visit_date, to_char(b.start_time, 'HH24:MI') AS start
+       FROM visit_bookings b
+       JOIN sites s ON s.id = b.site_id
+      WHERE b.email_kind IS NOT NULL AND b.email_sent_at IS NULL AND b.email IS NOT NULL
+        AND (b.visit_date + b.start_time) > (now() AT TIME ZONE 'America/Santiago')
+      ORDER BY b.visit_date, b.start_time`,
+  );
+  return rows;
+}
+
+/** Reenvía el último correo de una reserva, si su estado todavía corresponde a ese aviso. */
+export async function resendBookingEmail(id) {
+  const { rows } = await query('SELECT email_kind, status FROM visit_bookings WHERE id = $1', [id]);
+  const b = rows[0];
+  if (!b) throw AppError.notFound('Reserva no encontrada');
+  if (!b.email_kind) throw AppError.conflict('Esta reserva no tiene un correo pendiente.');
+  const expected = { REJECTED: 'REJECTED', CANCELLED: 'CANCELLED' }[b.email_kind] ?? 'CONFIRMED';
+  if (b.status !== expected) {
+    throw AppError.conflict('La reserva cambió de estado desde ese aviso (por ejemplo, la cancelaron): ya no corresponde reenviarlo.');
+  }
+  const result = await notify(id, b.email_kind);
+  if (result.skipped) throw AppError.conflict(result.skipped);
+  if (!result.sent) throw AppError.badRequest(`No se pudo enviar: ${result.error}`);
+  return { sent: true };
 }
 
 // --- Panel interno ---
@@ -360,7 +588,8 @@ export async function cancelPublicBooking({ code, doc_number: docNumber }) {
 const BOOKING_COLUMNS = `
   b.id, b.code, b.site_id, s.name AS site_name, to_char(b.visit_date, 'YYYY-MM-DD') AS visit_date,
   to_char(b.start_time, 'HH24:MI') AS start, to_char(b.end_time, 'HH24:MI') AS "end",
-  b.doc_type, b.doc_number, b.visitor_name, b.relationship, b.phone, b.status, b.source, b.reject_reason,
+  b.doc_type, b.doc_number, b.visitor_name, b.relationship, b.phone, b.email, b.status, b.source, b.reject_reason,
+  b.email_kind, b.email_sent_at, b.email_error,
   b.resident_name_input, b.resident_id, r.first_name AS resident_first_name, r.last_name AS resident_last_name,
   r.room AS resident_room, r.bed AS resident_bed,
   b.guardian_id, rg.relationship AS guardian_relationship,
@@ -468,6 +697,7 @@ export async function confirmBooking(id, user) {
     [id, user.id],
   );
   if (!rowCount) throw AppError.conflict('La reserva ya no está pendiente de revisión.');
+  void notify(id, 'CONFIRMED_TEAM');
   return getBooking(id);
 }
 
@@ -478,6 +708,7 @@ export async function rejectBooking(id, { reason }, user) {
     [id, reason, user.id],
   );
   if (!rowCount) throw AppError.conflict('La reserva ya estaba rechazada o cancelada.');
+  void notify(id, 'REJECTED');
   return getBooking(id);
 }
 
@@ -488,7 +719,7 @@ export async function rejectBooking(id, { reason }, user) {
 export async function anonymizeOldBookings() {
   await query(
     `UPDATE visit_bookings
-        SET visitor_name = 'Anonimizado', phone = NULL, doc_number = NULL, resident_name_input = CASE WHEN resident_id IS NULL THEN '—' END,
+        SET visitor_name = 'Anonimizado', phone = NULL, email = NULL, doc_number = NULL, resident_name_input = CASE WHEN resident_id IS NULL THEN '—' END,
             ip = NULL, anonymized_at = now()
       WHERE anonymized_at IS NULL AND guardian_id IS NULL AND visit_date < current_date - interval '12 months'`,
   );

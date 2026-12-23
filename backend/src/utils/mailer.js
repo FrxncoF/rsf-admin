@@ -7,7 +7,8 @@ import { env } from '../config/env.js';
  *     DigitalOcean bloquea los puertos SMTP (25/465/587) de sus servidores.
  *  2. 'smtp':     Zoho por SMTP SSL (sirve donde los puertos de correo estén abiertos).
  *  3. 'console':  sin credenciales, el correo se muestra en la consola (pruebas locales).
- * En todos los casos se envía a nombre del alias MAIL_FROM (soporte@…).
+ * Remitente: MAIL_FROM (soporte@…) por defecto; los correos de visitas usan MAIL_FROM_VISITAS
+ * (`...visitasSender()`), con Reply-To al mismo alias.
  */
 const zohoConfigured = () => Boolean(env.zoho.clientId && env.zoho.clientSecret && env.zoho.refreshToken);
 const smtpConfigured = () => Boolean(env.smtp.user && env.smtp.pass);
@@ -16,7 +17,37 @@ export const mailMode = () => (zohoConfigured() ? 'zoho-api' : smtpConfigured() 
 export const mailConfigured = () => mailMode() !== 'console';
 
 /** "Soporte Residencia" <soporte@dominio.cl> → soporte@dominio.cl */
-const fromEmail = () => env.smtp.from.match(/<([^>]+)>/)?.[1] ?? env.smtp.from.trim();
+const addressOf = (from) => from.match(/<([^>]+)>/)?.[1] ?? from.trim();
+
+/** Remitente de los correos de visitas (MAIL_FROM_VISITAS; si no está, MAIL_FROM), con Reply-To al mismo alias. */
+export function visitasSender() {
+  const from = env.smtp.fromVisitas || env.smtp.from;
+  return { from, replyTo: addressOf(from) };
+}
+
+/** "juan.perez@gmail.com" → "ju***@gmail.com" (para los registros del servidor) */
+const maskTo = (to) => String(to).replace(/^(.{1,2})[^@]*/, '$1***');
+
+// Reintentos cuando Zoho responde 429 (demasiadas solicitudes): esperas crecientes con algo de azar
+const RETRY_DELAYS_MS = [5_000, 20_000, 60_000];
+const MAX_RETRY_AFTER_MS = 120_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class RateLimitedError extends Error {
+  constructor(message, retryAfterMs) {
+    super(message);
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** Retry-After en segundos o como fecha HTTP → milisegundos (null si no viene o no se entiende). */
+function parseRetryAfter(value) {
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : Math.max(0, at - Date.now());
+}
 
 // ---------------------------------------------------------------------
 // API de Zoho Mail (OAuth: refresh token → access token de 1 hora)
@@ -55,14 +86,18 @@ async function zohoAccountId(token) {
   return id;
 }
 
-async function sendViaZohoApi({ to, subject, text, html }) {
+/**
+ * La API de Zoho no tiene campo Reply-To ni nombre visible: las respuestas llegan al alias
+ * remitente y el nombre es el que tenga el alias en Zoho (Configuración → Enviar correo como).
+ */
+async function sendViaZohoApiOnce({ from, to, subject, text, html }) {
   const token = await zohoAccessToken();
   const accountId = await zohoAccountId(token);
   const { res, body } = await zohoFetch(`${env.zoho.mailUrl}/api/accounts/${accountId}/messages`, {
     method: 'POST',
     headers: { Authorization: `Zoho-oauthtoken ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      fromAddress: fromEmail(),
+      fromAddress: addressOf(from),
       toAddress: to,
       subject,
       content: html ?? text,
@@ -73,7 +108,33 @@ async function sendViaZohoApi({ to, subject, text, html }) {
   if (!res.ok || body?.status?.code !== 200) {
     if (res.status === 401) zohoState.token = null; // token vencido o revocado: se pide otro la próxima vez
     const detail = body?.data?.moreInfo ?? body?.status?.description ?? `HTTP ${res.status}`;
+    if (res.status === 429 || body?.status?.code === 429) {
+      throw new RateLimitedError(`Zoho limitó los envíos (429): ${detail}`, parseRetryAfter(res.headers.get('retry-after')));
+    }
     throw new Error(`Zoho rechazó el envío: ${detail}`);
+  }
+}
+
+/** Envía por la API; ante 429 espera y reintenta (hasta 3 veces). Cualquier otro error se lanza de inmediato. */
+async function sendViaZohoApi(message) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await sendViaZohoApiOnce(message);
+      if (attempt > 0) console.log(`[correo] enviado a ${maskTo(message.to)} después de ${attempt} reintento(s) por límite de Zoho`);
+      return;
+    } catch (err) {
+      if (!(err instanceof RateLimitedError)) throw err;
+      if (attempt >= RETRY_DELAYS_MS.length) {
+        console.error(
+          `[correo] ENVÍO FALLIDO a ${maskTo(message.to)} («${message.subject}»): Zoho siguió limitando después de ${attempt + 1} intentos. ${err.message}`,
+        );
+        throw new Error(`Zoho limitó los envíos y no se pudo enviar después de ${attempt + 1} intentos`);
+      }
+      const base = err.retryAfterMs ?? RETRY_DELAYS_MS[attempt];
+      const wait = Math.min(MAX_RETRY_AFTER_MS, base) + Math.floor(Math.random() * 1000);
+      console.warn(`[correo] Zoho respondió 429 al enviar a ${maskTo(message.to)}; reintento ${attempt + 1}/${RETRY_DELAYS_MS.length} en ${Math.round(wait / 1000)} s`);
+      await sleep(wait);
+    }
   }
 }
 
@@ -94,15 +155,18 @@ function getTransporter() {
   return transporter;
 }
 
-/** Envía un correo. Devuelve { sent, mode }. En modo consola no se envía: se muestra en el registro. */
-export async function sendMail({ to, subject, text, html }) {
+/**
+ * Envía un correo. Devuelve { sent, mode }. En modo consola no se envía: se muestra en el registro.
+ * `from` (opcional, por defecto MAIL_FROM) y `replyTo` (opcional; solo SMTP, la API de Zoho no lo admite).
+ */
+export async function sendMail({ from = env.smtp.from, replyTo, to, subject, text, html }) {
   const mode = mailMode();
   if (mode === 'zoho-api') {
-    await sendViaZohoApi({ to, subject, text, html });
+    await sendViaZohoApi({ from, to, subject, text, html });
     return { sent: true, mode };
   }
   if (mode === 'smtp') {
-    await getTransporter().sendMail({ from: env.smtp.from, to, subject, text, html });
+    await getTransporter().sendMail({ from, replyTo, to, subject, text, html });
     return { sent: true, mode };
   }
   console.log(
@@ -110,7 +174,8 @@ export async function sendMail({ to, subject, text, html }) {
       '',
       '========== [correo · modo prueba: sin credenciales de envío] ==========',
       `Para:    ${to}`,
-      `De:      ${env.smtp.from}`,
+      `De:      ${from}`,
+      ...(replyTo ? [`Resp. a: ${replyTo}`] : []),
       `Asunto:  ${subject}`,
       '-----------------------------------------------------------------------',
       text,
