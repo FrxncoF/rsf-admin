@@ -6,6 +6,7 @@ import { createApp } from './app.js';
 import { ensureInitialAdmin, ensureInitialSupport } from './modules/users/users.service.js';
 import { pruneLogs } from './modules/support/support.service.js';
 import { scheduleDailyBackup } from './modules/support/backups.service.js';
+import { recoverPendingEmails } from './modules/bookings/bookings.service.js';
 
 async function main() {
   await waitForDb();
@@ -19,6 +20,8 @@ async function main() {
   prune();
   setInterval(prune, 24 * 60 * 60 * 1000).unref();
   scheduleDailyBackup();
+  // Correos de visitas que quedaron a medias por un reinicio: se revisan apenas arranca
+  setTimeout(() => recoverPendingEmails().catch((err) => console.warn('[correo] revisión de pendientes falló:', err.message)), 5_000).unref();
 
   const server = createApp().listen(env.port, () => {
     console.log(`[api] escuchando en :${env.port} (${env.nodeEnv})`);

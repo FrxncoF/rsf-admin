@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Activity, Bug, CalendarClock, DatabaseBackup, KeyRound, Settings2 } from 'lucide-react';
+import { Activity, Bug, CalendarClock, DatabaseBackup, KeyRound, Mail, Settings2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { StatusTab } from './StatusTab';
 import { ErrorsTab } from './ErrorsTab';
@@ -7,6 +7,7 @@ import { LoginsTab } from './LoginsTab';
 import { BackupsTab } from './BackupsTab';
 import { ConfigTab } from './ConfigTab';
 import { BookingsTab } from './BookingsTab';
+import { EmailsTab } from './EmailsTab';
 
 const TABS = [
   { key: 'status', label: 'Estado', icon: Activity, Component: StatusTab },
@@ -15,6 +16,7 @@ const TABS = [
   { key: 'backups', label: 'Respaldos', icon: DatabaseBackup, Component: BackupsTab },
   { key: 'config', label: 'Configuración', icon: Settings2, Component: ConfigTab },
   { key: 'bookings', label: 'Reservas', icon: CalendarClock, Component: BookingsTab },
+  { key: 'emails', label: 'Correos', icon: Mail, Component: EmailsTab },
 ];
 const TAB_KEY = 'rsf:support-tab';
 

@@ -38,3 +38,14 @@ export function roomLabel({ room, bed }) {
 export function locationLabel(resident) {
   return resident.site_name ? `${resident.site_name} · ${roomLabel(resident)}` : roomLabel(resident);
 }
+
+/**
+ * Espera al menos `ms` antes de resolver (o rechazar). Para acciones importantes (reservar, cancelar):
+ * si la respuesta es instantánea la gente duda de que "haya pasado algo"; una pausa breve con
+ * "Reservando…" da confianza.
+ */
+export async function withMinDelay(promise, ms = 1200) {
+  const [result] = await Promise.allSettled([promise, new Promise((r) => setTimeout(r, ms))]);
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}

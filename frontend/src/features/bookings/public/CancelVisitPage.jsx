@@ -4,6 +4,7 @@ import { CalendarX2, CheckCircle2, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Alert, Spinner } from '@/components/ui/Feedback';
 import { dayTitle, publicBookingsApi } from '../bookingsApi';
+import { withMinDelay } from '@/lib/utils';
 import { PublicShell } from './PublicShell';
 
 /**
@@ -30,7 +31,7 @@ export default function CancelVisitPage() {
     setBusy(true);
     setError('');
     try {
-      setBooking(await publicBookingsApi.cancelVisit(token));
+      setBooking(await withMinDelay(publicBookingsApi.cancelVisit(token)));
       setJustCancelled(true);
     } catch (err) {
       setError(err.message);
@@ -125,7 +126,7 @@ export default function CancelVisitPage() {
         {details}
         <Alert>{error}</Alert>
         <Button variant="destructive" size="lg" className="w-full" loading={busy} onClick={cancel}>
-          Sí, cancelar mi visita
+          {busy ? 'Cancelando tu visita…' : 'Sí, cancelar mi visita'}
         </Button>
         <p className="text-center text-xs text-slate-500">Si no quieres cancelarla, solo cierra esta página: tu visita se mantiene.</p>
       </div>
