@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Menu } from 'lucide-react';
 import { DesktopSidebar } from './Sidebar';
@@ -8,6 +8,8 @@ import { SiteProvider } from '@/features/sites/SiteContext';
 import { BirthdayBanner } from '@/features/residents/BirthdayBanner';
 import { TopBanner } from '@/features/app-config/AppConfigContext';
 import { useAuth } from '@/features/auth/AuthContext';
+import { AppErrorBoundary } from '@/components/AppErrorBoundary';
+import { Spinner } from '@/components/ui/Feedback';
 
 const COLLAPSE_KEY = 'rsf:sidebar-collapsed';
 
@@ -59,7 +61,18 @@ export default function AppLayout() {
           </div>
 
           <main className="flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
-            <Outlet />
+            {/* El menú queda a la vista mientras carga la pantalla o si esta falla */}
+            <AppErrorBoundary resetKey={location.pathname}>
+              <Suspense
+                fallback={
+                  <div className="flex justify-center py-16">
+                    <Spinner className="size-8" />
+                  </div>
+                }
+              >
+                <Outlet />
+              </Suspense>
+            </AppErrorBoundary>
           </main>
         </div>
       </div>

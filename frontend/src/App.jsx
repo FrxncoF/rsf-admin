@@ -1,39 +1,42 @@
-import { lazy, Suspense } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Suspense } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, ROLES } from '@/features/auth/AuthContext';
 import { AppConfigProvider } from '@/features/app-config/AppConfigContext';
 import { GuestOnly, RequireAuth, RequireRole } from '@/features/auth/RouteGuards';
 import { FullScreenLoader } from '@/components/ui/Feedback';
+import { AppErrorBoundary } from '@/components/AppErrorBoundary';
+import { lazyPage } from '@/lib/lazyPage';
 import AppLayout from '@/components/layout/AppLayout';
 import LoginPage from '@/features/auth/LoginPage';
 import ResidentsPage from '@/features/residents/ResidentsPage';
 import ResidentDetailPage from '@/features/residents/detail/ResidentDetailPage';
 import { ForbiddenPage, NotFoundPage } from '@/pages/StatusPages';
 
-const UsersPage = lazy(() => import('@/features/users/UsersPage'));
-const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'));
-const GuardiansPage = lazy(() => import('@/features/guardians/GuardiansPage'));
-const DailyLogFormPage = lazy(() => import('@/features/daily-log/DailyLogFormPage'));
-const DailyReportsPage = lazy(() => import('@/features/daily-reports/DailyReportsPage'));
-const DtReportFormPage = lazy(() => import('@/features/dt-reports/DtReportFormPage'));
-const DtReportPage = lazy(() => import('@/features/dt-reports/DtReportPage'));
-const ControlPanelPage = lazy(() => import('@/features/control-panel/ControlPanelPage'));
-const SupportPage = lazy(() => import('@/features/support/SupportPage'));
-const MedicationRoundsPage = lazy(() => import('@/features/medications/MedicationRoundsPage'));
-const PillboxPage = lazy(() => import('@/features/medications/PillboxPage'));
-const BookingsPage = lazy(() => import('@/features/bookings/BookingsPage'));
-const PublicBookingPage = lazy(() => import('@/features/bookings/public/PublicBookingPage'));
-const CancelBookingPage = lazy(() => import('@/features/bookings/public/CancelBookingPage'));
-const CancelVisitPage = lazy(() => import('@/features/bookings/public/CancelVisitPage'));
-const PrivacyPage = lazy(() => import('@/features/bookings/public/PrivacyPage'));
-const ForgotPasswordPage = lazy(() => import('@/features/auth/PasswordResetPages').then((m) => ({ default: m.ForgotPasswordPage })));
-const ResetPasswordPage = lazy(() => import('@/features/auth/PasswordResetPages').then((m) => ({ default: m.ResetPasswordPage })));
+const UsersPage = lazyPage(() => import('@/features/users/UsersPage'));
+const SettingsPage = lazyPage(() => import('@/features/settings/SettingsPage'));
+const GuardiansPage = lazyPage(() => import('@/features/guardians/GuardiansPage'));
+const DailyLogFormPage = lazyPage(() => import('@/features/daily-log/DailyLogFormPage'));
+const DailyReportsPage = lazyPage(() => import('@/features/daily-reports/DailyReportsPage'));
+const DtReportFormPage = lazyPage(() => import('@/features/dt-reports/DtReportFormPage'));
+const DtReportPage = lazyPage(() => import('@/features/dt-reports/DtReportPage'));
+const ControlPanelPage = lazyPage(() => import('@/features/control-panel/ControlPanelPage'));
+const SupportPage = lazyPage(() => import('@/features/support/SupportPage'));
+const MedicationRoundsPage = lazyPage(() => import('@/features/medications/MedicationRoundsPage'));
+const PillboxPage = lazyPage(() => import('@/features/medications/PillboxPage'));
+const BookingsPage = lazyPage(() => import('@/features/bookings/BookingsPage'));
+const PublicBookingPage = lazyPage(() => import('@/features/bookings/public/PublicBookingPage'));
+const CancelBookingPage = lazyPage(() => import('@/features/bookings/public/CancelBookingPage'));
+const CancelVisitPage = lazyPage(() => import('@/features/bookings/public/CancelVisitPage'));
+const PrivacyPage = lazyPage(() => import('@/features/bookings/public/PrivacyPage'));
+const ForgotPasswordPage = lazyPage(() => import('@/features/auth/PasswordResetPages').then((m) => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazyPage(() => import('@/features/auth/PasswordResetPages').then((m) => ({ default: m.ResetPasswordPage })));
 
 export default function App() {
   return (
     <BrowserRouter>
       <AppConfigProvider>
       <AuthProvider>
+        <RouteErrorBoundary>
         <Suspense fallback={<FullScreenLoader />}>
           <Routes>
             {/* Públicas (familias, sin login): reservas de visitas */}
@@ -99,8 +102,19 @@ export default function App() {
             </Route>
           </Routes>
         </Suspense>
+        </RouteErrorBoundary>
       </AuthProvider>
       </AppConfigProvider>
     </BrowserRouter>
+  );
+}
+
+/** Si una pantalla falla al mostrarse, ofrece recargar en vez de dejar la app en blanco. */
+function RouteErrorBoundary({ children }) {
+  const { pathname } = useLocation();
+  return (
+    <AppErrorBoundary resetKey={pathname} fullScreen>
+      {children}
+    </AppErrorBoundary>
   );
 }
