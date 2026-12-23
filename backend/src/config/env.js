@@ -48,6 +48,8 @@ export const env = Object.freeze({
     user: process.env.SMTP_USER || '',
     pass: process.env.SMTP_APP_PASSWORD || '',
     from: process.env.MAIL_FROM || '"Soporte Residencia San Francisco" <soporte@residenciasanfrancisco.cl>',
+    // Correos de visitas (confirmación / anulación). Vacío = MAIL_FROM.
+    fromVisitas: process.env.MAIL_FROM_VISITAS || '',
   },
   // Cuenta SOPORTE inicial (opcional). Si el correo ya existe, se promueve a SOPORTE.
   support: {

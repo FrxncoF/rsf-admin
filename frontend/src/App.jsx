@@ -24,6 +24,7 @@ const PillboxPage = lazy(() => import('@/features/medications/PillboxPage'));
 const BookingsPage = lazy(() => import('@/features/bookings/BookingsPage'));
 const PublicBookingPage = lazy(() => import('@/features/bookings/public/PublicBookingPage'));
 const CancelBookingPage = lazy(() => import('@/features/bookings/public/CancelBookingPage'));
+const CancelVisitPage = lazy(() => import('@/features/bookings/public/CancelVisitPage'));
 const PrivacyPage = lazy(() => import('@/features/bookings/public/PrivacyPage'));
 const ForgotPasswordPage = lazy(() => import('@/features/auth/PasswordResetPages').then((m) => ({ default: m.ForgotPasswordPage })));
 const ResetPasswordPage = lazy(() => import('@/features/auth/PasswordResetPages').then((m) => ({ default: m.ResetPasswordPage })));
@@ -37,6 +38,9 @@ export default function App() {
           <Routes>
             {/* Públicas (familias, sin login): reservas de visitas */}
             <Route path="reservar" element={<PublicBookingPage />} />
+            {/* Enlace "Cancelar mi visita" (correo de confirmación y pantalla final de la reserva) */}
+            <Route path="reservar/cancelar/:token" element={<CancelVisitPage />} />
+            {/* Sin enlace: explica cómo cancelar (antes se cancelaba con código + documento) */}
             <Route path="reservar/cancelar" element={<CancelBookingPage />} />
             <Route path="reservar/privacidad" element={<PrivacyPage />} />
             {/* Recuperar contraseña (sin sesión) */}

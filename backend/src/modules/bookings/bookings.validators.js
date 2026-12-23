@@ -42,22 +42,21 @@ export const publicBookingSchema = z
     site_id: z.coerce.number().int().positive().optional(),
     resident_id: z.string().uuid().optional(),
     resident_name: z.string().trim().max(160).optional(),
+    // Obligatorio para visitantes; el apoderado con correo en su ficha puede omitirlo (o escribir otro)
+    email: z.preprocess(
+      (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+      z.string().trim().toLowerCase().max(160).email('Correo inválido').optional(),
+    ),
     date: isoDate,
     start: hhmm,
     accept_terms: z.literal(true, { errorMap: () => ({ message: 'Debes aceptar las condiciones' }) }),
   })
   .transform(normalizeDoc);
 
-export const cancelSchema = z
-  .object({
-    code: z
-      .string({ message: 'Ingresa el código' })
-      .trim()
-      .toUpperCase()
-      .regex(/^[A-Z0-9]{6}$/, 'El código tiene 6 caracteres'),
-    ...docFields,
-  })
-  .transform(normalizeDoc);
+/** Enlace personal "Ver o cancelar mi visita": <uuid>.<firma>; la firma la valida el servicio. */
+export const manageTokenSchema = z.object({
+  token: z.string().max(80),
+});
 
 // --- Panel interno ---
 export const dayQuerySchema = z.object({

@@ -7,6 +7,7 @@ import { Alert, Spinner } from '@/components/ui/Feedback';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { dayTitle } from '@/features/bookings/bookingsApi';
+import { SiteAddressesCard } from './SiteAddressesCard';
 
 /** Configuración de la página pública de reservas: bloques, cupos, hora límite y días bloqueados. */
 const DEFAULT_LIMITS = { per_person_day: 1, per_person_week: 3, per_resident_day: 2 };
@@ -97,6 +98,7 @@ export function BookingsTab() {
 
   return (
     <div className="space-y-4">
+      <SiteAddressesCard />
       <Card>
         <CardHeader>
           <CardTitle>Visitas · página pública de reservas</CardTitle>

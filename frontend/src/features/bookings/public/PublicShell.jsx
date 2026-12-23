@@ -22,7 +22,7 @@ export function PublicShell({ title, children }) {
             Reservar visita
           </Link>
           <Link to="/reservar/cancelar" className="hover:text-brand-700">
-            Cancelar una reserva
+            ¿Cómo cancelo?
           </Link>
           <Link to="/reservar/privacidad" className="hover:text-brand-700">
             Privacidad de tus datos

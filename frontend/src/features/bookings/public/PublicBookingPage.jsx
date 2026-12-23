@@ -10,8 +10,10 @@ import { MAX_FAMILY_NOTE, WARNING_NOTE, dayTitle, longDay, publicBookingsApi } f
 import { SlotPicker } from '../SlotPicker';
 import { DocInput, docIsValid } from './DocInput';
 import { PublicShell } from './PublicShell';
+import { CalendarButton } from './CalendarButton';
 
-const EMPTY_VISITOR = { first_name: '', last_name: '', phone: '', site_id: '', resident_name: '' };
+const EMPTY_VISITOR = { first_name: '', last_name: '', phone: '', email: '', site_id: '', resident_name: '' };
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const STEPS = ['Aviso', 'Tus datos', 'A quién visitas', 'Día y hora'];
 
 /** Reserva de visitas para familiares, sin login: /reservar */
@@ -23,9 +25,12 @@ export default function PublicBookingPage() {
   const [doc, setDoc] = useState({ docType: 'RUT', docNumber: '' });
   const [lookup, setLookup] = useState(null); // { found, guardian, residents }
   const [residentId, setResidentId] = useState('');
+  // Apoderado con correo en su ficha: no se le pide, salvo que quiera usar otro
+  const [otherEmail, setOtherEmail] = useState(false);
   const [visitor, setVisitor] = useState(EMPTY_VISITOR);
   const [errors, setErrors] = useState({});
   const [availability, setAvailability] = useState(null);
+  const [availError, setAvailError] = useState('');
   const [slot, setSlot] = useState({ date: null, start: null });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -42,12 +47,15 @@ export default function PublicBookingPage() {
   const siteId = lookup?.found ? guardianResident?.site_id : Number(visitor.site_id) || null;
   const siteName = lookup?.found ? guardianResident?.site_name : config?.sites.find((s) => s.id === siteId)?.name;
 
+  // Error propio de la carga de horarios: así no tapa el mensaje de una reserva fallida
+  // y se puede ofrecer "Reintentar" en vez de dejar el spinner girando
   const loadAvailability = (id = siteId) => {
     setAvailability(null);
+    setAvailError('');
     return publicBookingsApi
       .availability(id)
       .then(setAvailability)
-      .catch((err) => setError(err.message));
+      .catch((err) => setAvailError(err.message));
   };
 
   const go = (n) => {
@@ -68,6 +76,7 @@ export default function PublicBookingPage() {
     try {
       const result = doc.docType === 'RUT' ? await publicBookingsApi.lookup({ doc_type: 'RUT', doc_number: doc.docNumber }) : { found: false };
       setLookup(result);
+      setOtherEmail(false);
       setResidentId(result.found && result.residents.length === 1 ? result.residents[0].id : '');
       go(2);
     } catch (err) {
@@ -77,9 +86,13 @@ export default function PublicBookingPage() {
     }
   }
 
+  // Se pide correo a visitantes, a apoderados sin correo en su ficha y a quien elige "usar otro correo"
+  const askEmail = !lookup?.found || !lookup.guardian?.email || otherEmail;
+
   function submitWho(e) {
     e.preventDefault();
     const errs = {};
+    if (askEmail && !EMAIL_RE.test(visitor.email.trim())) errs.email = 'Ingresa un correo válido: ahí te avisaremos';
     if (lookup.found) {
       if (!residentId) errs.resident_id = 'Selecciona a quién visitas';
     } else {
@@ -108,6 +121,7 @@ export default function PublicBookingPage() {
         date: slot.date,
         start: slot.start,
         accept_terms: true,
+        ...(askEmail ? { email: visitor.email.trim() } : {}),
         ...(lookup.found
           ? { resident_id: residentId }
           : {
@@ -122,9 +136,12 @@ export default function PublicBookingPage() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       setError(err.message);
-      // Si alguien tomó el cupo justo antes, se refrescan los horarios
-      if (err.status === 409) {
-        setSlot((s) => ({ ...s, start: null }));
+      // Si alguien tomó el cupo justo antes (409), o el día/horario dejó de estar disponible
+      // mientras la página estaba abierta (400: pasó la hora límite, se bloqueó el día, cambió un bloque),
+      // se refrescan los horarios para no seguir mostrando opciones que ya no existen
+      const slotGone = err.status === 400 && (err.details?.date || err.details?.start);
+      if (err.status === 409 || slotGone) {
+        setSlot((s) => (err.details?.date ? { date: null, start: null } : { ...s, start: null }));
         loadAvailability();
       }
     } finally {
@@ -157,34 +174,48 @@ export default function PublicBookingPage() {
   }
 
   if (done) {
+    const confirmed = done.status === 'CONFIRMED';
+    const cancelUrl = `/reservar/cancelar/${done.manage_token}`;
     return (
-      <PublicShell title="¡Visita reservada!">
+      <PublicShell title={confirmed ? '¡Visita confirmada!' : '¡Visita reservada!'}>
         <div className="space-y-5 text-center">
-          <CheckCircle2 className="mx-auto size-14 text-accent-600" />
-          <div>
-            <p className="text-sm text-slate-500">Tu código de reserva</p>
-            <p className="mt-1 font-mono text-4xl font-bold tracking-[0.3em] text-brand-800">{done.code}</p>
-            <p className="mt-2 text-xs text-slate-500">Guárdalo (sácale una foto a esta pantalla): lo necesitas para cancelar.</p>
-          </div>
+          {confirmed ? <CheckCircle2 className="mx-auto size-14 text-accent-600" /> : <CalendarCheck className="mx-auto size-14 text-brand-600" />}
+          {confirmed ? (
+            // Caso 1: apoderado registrado + su residente → confirmada al instante
+            <p className="text-slate-700">
+              Tu visita quedó <strong>confirmada</strong>. Te enviamos la confirmación a <strong>{done.email}</strong>.
+            </p>
+          ) : (
+            // Casos 2 y 3 (no es apoderado registrado): mismo mensaje, coincida o no el residente,
+            // para no revelar quién vive en la residencia. El correo llega recién cuando el equipo confirma.
+            <p className="text-slate-700">
+              Tu reserva quedó registrada. Te enviaremos un <strong>correo de confirmación</strong> a <strong>{done.email}</strong> cuando tu
+              visita quede confirmada.
+            </p>
+          )}
           <dl className="space-y-2 rounded-xl bg-slate-50 p-4 text-left text-sm">
+            <Row label="N° de reserva">
+              <span className="font-mono text-base font-bold tracking-widest text-brand-800">{done.code}</span>
+            </Row>
             <Row label="Visita a">{done.resident_label}</Row>
             <Row label="Sede">{done.site_name}</Row>
-            <Row label="Día">
-              {dayTitle(done.date)}
-            </Row>
+            {done.site_address && <Row label="Dirección">{done.site_address}</Row>}
+            <Row label="Día">{dayTitle(done.date)}</Row>
             <Row label="Horario">
               {done.start} – {done.end}
             </Row>
           </dl>
-          <p className="flex items-start gap-2 rounded-xl bg-brand-50 p-3 text-left text-sm text-brand-800">
+          {confirmed && done.calendar_url && <CalendarButton href={done.calendar_url} />}
+          <p className="flex items-start gap-2 rounded-xl bg-slate-50 p-3 text-left text-sm text-slate-600">
             <Users className="mt-0.5 size-4 shrink-0" /> {MAX_FAMILY_NOTE}
           </p>
-          <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+          <div className="flex flex-col items-center gap-2 sm:flex-row sm:justify-center">
             <Button variant="outline" onClick={() => window.location.reload()}>
               Hacer otra reserva
             </Button>
-            <Link to="/reservar/cancelar" className="inline-flex h-10 items-center justify-center rounded-lg px-4 text-sm text-slate-600 hover:bg-slate-100">
-              Cancelar una reserva
+            {/* El mismo enlace va en el correo de confirmación */}
+            <Link to={cancelUrl} className="inline-flex h-10 items-center justify-center rounded-lg border border-red-200 bg-white px-4 text-sm font-medium text-red-700 hover:bg-red-50">
+              Cancelar reserva
             </Link>
           </div>
         </div>
@@ -261,15 +292,15 @@ export default function PublicBookingPage() {
       )}
 
       {step === 2 && lookup?.found && (
-        <form onSubmit={submitWho} className="space-y-4">
+        <form onSubmit={submitWho} className="space-y-4" noValidate>
           <div className="flex items-start gap-3 rounded-xl bg-accent-50 p-4 text-sm text-accent-900 ring-1 ring-accent-200">
             <UserRound className="mt-0.5 size-5 shrink-0" />
             <div>
               <p className="font-semibold">Hola, {lookup.guardian.display_name}</p>
-              <p className="mt-0.5 text-accent-800">
-                {[lookup.guardian.email, lookup.guardian.phone].filter(Boolean).join(' · ')}
+              <p className="mt-0.5 text-accent-800">{lookup.guardian.phone}</p>
+              <p className="mt-1 text-xs text-accent-700">
+                Como apoderado registrado, tu visita queda confirmada al reservar. Si tus datos cambiaron, avísale a la residencia.
               </p>
-              <p className="mt-1 text-xs text-accent-700">Si tus datos cambiaron, avísale a la residencia.</p>
             </div>
           </div>
           <fieldset>
@@ -297,6 +328,18 @@ export default function PublicBookingPage() {
             )}
             {errors.resident_id && <p className="mt-1 text-xs text-red-600">{errors.resident_id}</p>}
           </fieldset>
+          {askEmail ? (
+            <EmailField value={visitor.email} error={errors.email} onChange={setField(setVisitor, 'email')} hint="Te enviaremos aquí la confirmación y cualquier cambio de tu visita" />
+          ) : (
+            <p className="flex flex-wrap items-center gap-x-2 rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
+              <span>
+                Te enviaremos la confirmación a <strong className="text-slate-800">{lookup.guardian.email}</strong>.
+              </span>
+              <button type="button" className="text-brand-700 hover:underline" onClick={() => setOtherEmail(true)}>
+                Usar otro correo
+              </button>
+            </p>
+          )}
           <Button type="submit" size="lg" className="w-full" disabled={lookup.residents.length === 0}>
             Elegir día y hora
           </Button>
@@ -320,6 +363,7 @@ export default function PublicBookingPage() {
           <Field label="Teléfono" htmlFor="phone" error={errors.phone}>
             <PhoneInput id="phone" className="h-11" value={visitor.phone} onChange={(digits) => setVisitor((v) => ({ ...v, phone: digits }))} invalid={!!errors.phone} />
           </Field>
+          <EmailField value={visitor.email} error={errors.email} onChange={setField(setVisitor, 'email')} hint="Aquí te enviaremos la confirmación de tu visita" />
           <Field label="Sede" htmlFor="site_id" error={errors.site_id}>
             <Select id="site_id" className="h-11" value={visitor.site_id} onChange={setField(setVisitor, 'site_id')}>
               <option value="">Selecciona…</option>
@@ -344,7 +388,14 @@ export default function PublicBookingPage() {
           <p className="text-sm text-slate-600">
             Visita a <strong>{lookup.found ? guardianResident?.label : visitor.resident_name}</strong> · Sede {siteName}
           </p>
-          {!availability ? (
+          {availError ? (
+            <div className="space-y-3 rounded-xl border border-slate-200 p-4 text-center">
+              <Alert>{availError}</Alert>
+              <Button variant="outline" onClick={() => loadAvailability()}>
+                Reintentar
+              </Button>
+            </div>
+          ) : !availability ? (
             <div className="flex justify-center py-8">
               <Spinner />
             </div>
@@ -361,6 +412,14 @@ export default function PublicBookingPage() {
         </div>
       )}
     </PublicShell>
+  );
+}
+
+function EmailField({ value, error, onChange, hint }) {
+  return (
+    <Field label="Tu correo" htmlFor="email" error={error} hint={hint}>
+      <Input id="email" type="email" inputMode="email" className="h-11" autoComplete="email" value={value} onChange={onChange} />
+    </Field>
   );
 }
 
