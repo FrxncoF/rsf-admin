@@ -10,7 +10,7 @@ import { dayTitle } from '@/features/bookings/bookingsApi';
 import { SiteAddressesCard } from './SiteAddressesCard';
 
 /** Configuración de la página pública de reservas: bloques, cupos, hora límite y días bloqueados. */
-const DEFAULT_LIMITS = { per_person_day: 1, per_person_week: 3, per_resident_day: 2 };
+const DEFAULT_LIMITS = { per_person_day: 1, per_person_week: 3, per_resident_day: 2, per_resident_week: 3 };
 const toBody = ({ enabled, cutoff_time, days_ahead, blocks, blocked_dates, limits }) => ({
   enabled,
   cutoff_time,
@@ -130,16 +130,18 @@ export function BookingsTab() {
         <CardHeader>
           <CardTitle>Límites por familia</CardTitle>
           <p className="text-sm text-slate-500">
-            Se aplican en la página pública. Una persona es el mismo RUT/documento o el mismo teléfono. Cancelar o rechazar una reserva libera el
-            cupo. El equipo puede agendar por sobre estos límites.
+            Se aplican en la página pública. Una persona es el mismo RUT/documento o el mismo teléfono. Los límites por residente suman las
+            reservas de todos sus apoderados; la semana va de lunes a domingo. Cancelar o rechazar una reserva libera el cupo. El equipo puede
+            agendar por sobre estos límites.
           </p>
         </CardHeader>
         <CardContent>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2">
             {[
               ['per_person_day', 'Visitas por persona al día', 'Ej: 1 = una visita diaria'],
               ['per_person_week', 'Visitas por persona en la semana', 'Reservas vigentes a futuro'],
-              ['per_resident_day', 'Visitas por residente al día', 'Solo con apoderados registrados'],
+              ['per_resident_day', 'Visitas por residente al día', 'Suma a todos sus apoderados'],
+              ['per_resident_week', 'Visitas por residente a la semana', 'De lunes a domingo, sumando a todos sus apoderados'],
             ].map(([key, label, hint]) => (
               <Field key={key} label={label} htmlFor={`lim_${key}`} hint={hint}>
                 <Input

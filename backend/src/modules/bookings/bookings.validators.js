@@ -120,8 +120,9 @@ export const bookingSettingsSchema = z
         per_person_day: z.coerce.number().int().min(1, 'Mínimo 1').max(10, 'Máximo 10'),
         per_person_week: z.coerce.number().int().min(1, 'Mínimo 1').max(30, 'Máximo 30'),
         per_resident_day: z.coerce.number().int().min(1, 'Mínimo 1').max(20, 'Máximo 20'),
+        per_resident_week: z.coerce.number().int().min(1, 'Mínimo 1').max(30, 'Máximo 30').default(3),
       })
-      .default({ per_person_day: 1, per_person_week: 3, per_resident_day: 2 }),
+      .default({ per_person_day: 1, per_person_week: 3, per_resident_day: 2, per_resident_week: 3 }),
     blocked_dates: z
       .array(z.object({ date: isoDate, reason: z.string().trim().max(80).default('') }))
       .max(100)

@@ -139,8 +139,9 @@ export async function getPublicConfig() {
 
 // --- Límites de la página pública (configurables en Soporte) ---
 
-export const DEFAULT_LIMITS = { per_person_day: 1, per_person_week: 3, per_resident_day: 2 };
+export const DEFAULT_LIMITS = { per_person_day: 1, per_person_week: 3, per_resident_day: 2, per_resident_week: 3 };
 const limitsOf = (settings) => ({ ...DEFAULT_LIMITS, ...(settings.limits ?? {}) });
+const RESIDENT_FULL = 'Aforo completo para la fecha elegida. Por favor intenta con otro día o la semana siguiente.';
 
 /**
  * Una "persona" es el mismo documento o el mismo teléfono (así no se esquiva cambiando el pasaporte).
@@ -169,12 +170,23 @@ async function assertPublicLimits(client, limits, { now, date, docType, docNumbe
     );
   }
   if (residentId) {
+    // Por residente (no por persona): cuentan TODAS sus visitas vigentes, las haya pedido quien sea
+    // (varios apoderados, varias cuentas, el equipo). La semana va de lunes a domingo de la fecha
+    // elegida: el lunes empieza una semana nueva con el cupo completo.
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking-resident:${residentId}`]);
     const { rows: r } = await client.query(
-      `SELECT count(*)::int AS n FROM visit_bookings WHERE status IN ${ACTIVE} AND resident_id = $1 AND visit_date = $2`,
+      `SELECT count(*) FILTER (WHERE visit_date = $2)::int AS same_day,
+              count(*)::int AS same_week
+         FROM visit_bookings
+        WHERE status IN ${ACTIVE} AND resident_id = $1
+          AND visit_date >= date_trunc('week', $2::date)::date
+          AND visit_date < date_trunc('week', $2::date)::date + 7`,
       [residentId, date],
     );
-    if (r[0].n >= limits.per_resident_day) {
-      throw AppError.conflict('Ese día ya tiene el máximo de visitas para esta persona. Elige otro día.');
+    // Mensaje genérico, igual para el tope diario y el semanal: no dice que se limita al residente
+    // ni cuántas visitas tiene (resguarda a la residencia y a la familia)
+    if (r[0].same_day >= limits.per_resident_day || r[0].same_week >= limits.per_resident_week) {
+      throw AppError.conflict(RESIDENT_FULL);
     }
   }
 }
@@ -496,9 +508,10 @@ export async function createPublicBooking(input, ip) {
         docType: input.doc_type,
         docNumber: input.doc_number,
         phone: row.phone,
-        // Solo para apoderados verificados: con visitantes no verificados avisar "ese residente ya tiene
-        // visitas" revelaría que el residente existe
-        residentId: guardian ? row.resident_id : null,
+        // También para visitantes cuyo nombre coincidió con un residente: si no, el límite se esquiva
+        // reservando con otro RUT ("multicuentas"). Solo puede revelar que el residente existe a quien ya
+        // sabe su nombre y cuando esa semana ya está llena: se acepta a cambio de un límite que se cumpla.
+        residentId: row.resident_id,
       }),
   );
   if (row.status === 'CONFIRMED') void notify(saved.id, 'CONFIRMED_AUTO');
